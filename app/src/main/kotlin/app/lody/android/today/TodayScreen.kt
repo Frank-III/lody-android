@@ -20,6 +20,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -81,6 +83,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -99,6 +102,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import app.lody.android.R
 import app.lody.android.auth.WorkspaceMember
 import app.lody.android.create.CreationService
@@ -426,6 +430,7 @@ fun TodayTabHost(
                     )
                 }
                 is TodayFocusTarget.BlockSelect -> {
+                    if (batchIds.isEmpty()) return@collect
                     exitEditAndBatch()
                     if (focusStack.lastOrNull()?.date != event.date) focusStack.clear()
                     if (event.date !in store.state.value.streamDates) store.jumpToDate(event.date)
@@ -455,6 +460,7 @@ fun TodayTabHost(
     val toastOpen = stringResource(R.string.today_toast_open)
     val toastE2eeBlocked = stringResource(R.string.today_e2ee_blocked_toast)
     val toastMissing = stringResource(R.string.today_mention_session_missing)
+    val toastMovedToToday = stringResource(R.string.today_toast_moved_to_today)
     val toastCrossDay = stringResource(R.string.today_drag_cross_day_denied)
     val todayTitleStr = stringResource(R.string.today_title)
 
@@ -528,12 +534,15 @@ fun TodayTabHost(
         coroutineScope.launch { store.runCommand(date, command) }
     }
 
-    fun moveToToday(date: String, ids: List<String>, within: String?) {
+    fun moveToToday(date: String, ids: List<String>, within: String?, retainSelection: Boolean = false) {
         val targetDate = state.localToday
         val rows = if (within != null) activeSubtree?.visible.orEmpty() else state.pages[date]?.visible.orEmpty()
         coroutineScope.launch {
-            if (!store.moveAcross(date, targetDate, ids, within = within, sourceRows = rows)) {
+            if (!store.moveAcross(date, targetDate, ids, within = within, sourceRows = rows, retainSelection = retainSelection)) {
                 snackbar.showSnackbar(toastCrossDay)
+            } else if (!retainSelection) {
+                exitEditAndBatch()
+                snackbar.showSnackbar(toastMovedToToday)
             }
         }
     }
@@ -613,7 +622,7 @@ fun TodayTabHost(
             TodayBatchAction.Outdent -> runCommandAsync(date, TodayCommandInput.Outdent(ids, within = within))
             TodayBatchAction.MoveUp -> runCommandAsync(date, TodayCommandInput.MoveUp(ids))
             TodayBatchAction.MoveDown -> runCommandAsync(date, TodayCommandInput.MoveDown(ids))
-            TodayBatchAction.MoveToToday -> moveToToday(date, ids, within)
+            TodayBatchAction.MoveToToday -> moveToToday(date, ids, within, retainSelection = true)
             TodayBatchAction.ConvertToTask -> {
                 if (ids.size != 1) return
                 val row = (state.pages[date]?.visible.orEmpty() + listOfNotNull(activeSubtree?.root) + activeSubtree?.visible.orEmpty())
@@ -897,7 +906,9 @@ fun TodayTabHost(
                                 runCommandAsync(date, TodayCommandInput.MoveTo(ids, parentId, index))
                             } else {
                                 coroutineScope.launch {
-                                    if (!store.moveAcross(date, targetDate, ids, parentId, index)) {
+                                    if (store.moveAcross(date, targetDate, ids, parentId, index)) {
+                                        exitBatch()
+                                    } else {
                                         snackbar.showSnackbar(toastCrossDay)
                                     }
                                 }
@@ -929,12 +940,15 @@ fun TodayTabHost(
                     )
                 }
 
-                // Snackbar host above bottom bars.
+                val backToTodayVisible = currentFocus == null && !state.isAnchoredAtToday &&
+                    editing == null && batchIds.isEmpty()
+                val snackbarPadding = if (hideBottomBar) 12.dp else bottomBarPadding.calculateBottomPadding() + 12.dp
                 SnackbarHost(
                     hostState = snackbar,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = if (hideBottomBar) 12.dp else bottomBarPadding.calculateBottomPadding() + 12.dp),
+                        .zIndex(1f)
+                        .padding(bottom = snackbarPadding + if (backToTodayVisible) 56.dp else 0.dp),
                 )
             }
 
@@ -1332,6 +1346,8 @@ private fun TodayStreamContent(
     val currentPages by rememberUpdatedState(state.pages)
     val currentDragSource by rememberUpdatedState(onDragSource)
     val currentCommitMove by rememberUpdatedState(onCommitMove)
+    var containerRootLeftX by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    var dragCardHeight by remember { mutableIntStateOf(0) }
     var containerRootTopY by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     var listRootLeftX by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     var listWidth by remember { mutableIntStateOf(0) }
@@ -1367,10 +1383,14 @@ private fun TodayStreamContent(
         itemBounds[item.key] = top to (top + coords.size.height)
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .onGloballyPositioned { coords -> containerRootTopY = coords.positionInRoot().y },
+            .onGloballyPositioned { coords ->
+                val origin = coords.positionInRoot()
+                containerRootLeftX = origin.x
+                containerRootTopY = origin.y
+            },
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // Other-member banner
@@ -1611,10 +1631,21 @@ private fun TodayStreamContent(
                 }
             }
             if (drag.plan != null || drag.invalidDrop) {
-                val cardY = (drag.pointerRootY - containerRootTopY - with(density) { 44.dp.toPx() }).roundToInt()
+                val dragLabel = if (drag.invalidDrop) stringResource(R.string.today_drag_cross_day_denied)
+                    else drag.row.text.replace(TodayRichTextCodec.MENTION_CHAR, '•').ifBlank { stringResource(R.string.today_node_untitled) }
+                val margin = with(density) { 12.dp.roundToPx() }
+                val cardWidth = (maxWidth - 24.dp).coerceIn(0.dp, 260.dp)
+                val cardWidthPx = with(density) { cardWidth.roundToPx() }
+                val cardX = (drag.pointerRootX - containerRootLeftX - cardWidthPx / 2f)
+                    .roundToInt().coerceIn(margin, (constraints.maxWidth - margin - cardWidthPx).coerceAtLeast(margin))
+                val cardY = (drag.pointerRootY - containerRootTopY - with(density) { 44.dp.toPx() })
+                    .roundToInt().coerceIn(margin, (constraints.maxHeight - margin - dragCardHeight).coerceAtLeast(margin))
                 Row(
                     modifier = Modifier
-                        .offset { IntOffset(with(density) { 24.dp.toPx() }.roundToInt(), cardY) }
+                        .absoluteOffset { IntOffset(cardX, cardY) }
+                        .width(cardWidth)
+                        .onSizeChanged { dragCardHeight = it.height }
+                        .semantics { contentDescription = dragLabel }
                         .shadow(8.dp, RoundedCornerShape(12.dp))
                         .clip(RoundedCornerShape(12.dp))
                         .background(if (drag.invalidDrop) colors.dangerFill else colors.elevatedSurface)
@@ -1623,8 +1654,8 @@ private fun TodayStreamContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        if (drag.invalidDrop) stringResource(R.string.today_drag_cross_day_denied)
-                        else drag.row.text.replace(TodayRichTextCodec.MENTION_CHAR, '•').ifBlank { stringResource(R.string.today_node_untitled) },
+                        dragLabel,
+                        modifier = Modifier.weight(1f, fill = false),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         color = if (drag.invalidDrop) colors.danger else colors.label,

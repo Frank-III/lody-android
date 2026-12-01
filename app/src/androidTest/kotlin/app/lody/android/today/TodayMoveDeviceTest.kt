@@ -3,7 +3,12 @@ package app.lody.android.today
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,6 +26,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -32,10 +38,69 @@ class TodayMoveDeviceTest {
     private val context = instrumentation.targetContext
 
     @Test
+    fun sheetMoveConfirmsWithoutEnteringSelectionOrJumpingToToday() {
+        val service = TodayMoveFixture()
+        withToday(service, anchorDate = service.earlier) {
+            find(context.getString(R.string.today_action_back_to_today))
+            gesture("Earlier note one", hold = true)
+            gesture(context.getString(R.string.today_action_move_to_today))
+            val confirmation = context.getString(R.string.today_toast_moved_to_today)
+            find(confirmation)
+            ui.waitForIdle(250, 2_000)
+            find(confirmation)
+            assertFalse(nodes().any { it.text?.toString() == context.getString(R.string.today_batch_selected_count, 1) })
+            find(context.getString(R.string.today_action_back_to_today))
+            assertEquals(listOf("Today last note", "Earlier note one"), service.todayRows())
+            capture("node-sheet-move-toast")
+        }
+    }
+
+    @Test
+    fun rightEdgeDragMovesAcrossDaysWithoutEnteringSelection() {
+        val service = TodayMoveFixture()
+        withToday(service) {
+            val source = bounds(find("Earlier note one"))
+            val target = bounds(find("Today last note"))
+            val screenWidth = requireNotNull(ui.takeScreenshot()).width
+            val x = screenWidth - 10
+            val downTime = SystemClock.uptimeMillis()
+            fun send(action: Int, y: Int) {
+                val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, x.toFloat(), y.toFloat(), 0)
+                try {
+                    event.source = InputDevice.SOURCE_TOUCHSCREEN
+                    assertTrue(ui.injectInputEvent(event, true))
+                } finally {
+                    event.recycle()
+                }
+            }
+            send(MotionEvent.ACTION_DOWN, source.centerY())
+            val hold = CountDownLatch(1)
+            Handler(Looper.getMainLooper()).postDelayed({ hold.countDown() }, ViewConfiguration.getLongPressTimeout().toLong())
+            assertTrue(hold.await(5, TimeUnit.SECONDS))
+            val targetY = target.centerY()
+            try {
+                send(MotionEvent.ACTION_MOVE, targetY)
+                val card = awaitNode("floating drag card") {
+                    nodes().firstOrNull { it.contentDescription?.toString() == "Earlier note one" && it.isVisibleToUser }
+                }
+                val frame = bounds(card)
+                val edgeInset = (12 * context.resources.displayMetrics.density).toInt()
+                assertTrue(frame.left >= edgeInset - 1 && frame.right <= screenWidth - edgeInset + 1)
+                capture("right-edge-cross-day-drag")
+            } finally {
+                send(MotionEvent.ACTION_UP, targetY)
+            }
+            ui.waitForIdle(200, 5_000)
+            assertTrue(service.todayRows().contains("Earlier note one"))
+            assertFalse(nodes().any { it.text?.toString() == context.getString(R.string.today_batch_selected_count, 1) })
+        }
+    }
+
+    @Test
     fun earlierNotesCanMoveToTheEndOfTodayAndStaySelected() {
-        val moveTitle = context.getString(R.string.today_action_move_to_today)
-        val deleteTitle = context.getString(R.string.today_action_delete)
         withToday(TodayMoveFixture()) {
+            val moveTitle = context.getString(R.string.today_action_move_to_today)
+            val deleteTitle = context.getString(R.string.today_action_delete)
             gesture("Today last note", hold = true)
             find(deleteTitle)
             ui.waitForIdle(200, 5_000)
@@ -45,6 +110,8 @@ class TodayMoveDeviceTest {
 
         val service = TodayMoveFixture()
         withToday(service) {
+            val moveTitle = context.getString(R.string.today_action_move_to_today)
+            val deleteTitle = context.getString(R.string.today_action_delete)
             gesture("Earlier note one", hold = true)
             find(moveTitle)
             find(deleteTitle)
@@ -52,6 +119,24 @@ class TodayMoveDeviceTest {
             capture("earlier-node-menu")
             gesture(context.getString(R.string.today_action_multi_select))
             find(context.getString(R.string.today_batch_selected_count, 1))
+            val metrics = context.resources.displayMetrics
+            val width = metrics.widthPixels
+            InstrumentationRegistry.getArguments().getString("todayWidthDp")?.toFloatOrNull()?.let { expected ->
+                assertEquals(expected, width / metrics.density, 0.5f)
+            }
+            for (action in listOf(
+                R.string.today_batch_move_to_today, R.string.today_toolbar_todo,
+                R.string.today_toolbar_indent, R.string.today_toolbar_outdent,
+                R.string.today_toolbar_move_up, R.string.today_toolbar_move_down,
+                R.string.today_action_convert_to_task, R.string.today_action_copy, R.string.today_action_delete,
+            )) {
+                var item = find(context.getString(action))
+                while (!item.isClickable) item = requireNotNull(item.parent)
+                val frame = bounds(item)
+                assertTrue(frame.left >= 0 && frame.right <= width)
+                assertTrue(frame.width() / metrics.density >= 43.5f && frame.height() / metrics.density >= 43.5f)
+            }
+            capture("narrow-batch-bar")
             val secondRow = bounds(find("Earlier note two"))
             val treeSlot = nodes()
                 .filter { it.isClickable && it.contentDescription?.toString() == context.getString(R.string.today_action_focus_node) }
@@ -75,7 +160,7 @@ class TodayMoveDeviceTest {
         }
     }
 
-    private fun withToday(service: TodayMoveFixture, check: () -> Unit) {
+    private fun withToday(service: TodayMoveFixture, anchorDate: String? = null, check: () -> Unit) {
         ActivityScenario.launch(CreateSessionProbeActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 activity.setContent {
@@ -90,7 +175,7 @@ class TodayMoveDeviceTest {
                             onToggleSessionRead = { _, _ -> },
                             onOpenSession = {},
                             onSubmitConvertedTask = {},
-                            externalTarget = null,
+                            externalTarget = anchorDate?.let { TodayExternalTarget(anchorDate = it) },
                             onConsumedExternalTarget = {},
                             bottomBarPadding = PaddingValues(),
                             onChromeOccupancyChanged = {},
@@ -110,11 +195,14 @@ class TodayMoveDeviceTest {
         ui.rootInActiveWindow?.let(::collect)
     }
 
-    private fun find(text: String): AccessibilityNodeInfo {
-        fun match() = nodes().lastOrNull {
+    private fun find(text: String): AccessibilityNodeInfo = awaitNode(text) {
+        nodes().lastOrNull {
             it.isVisibleToUser &&
                 (it.text?.toString() == text || it.contentDescription?.toString() == text)
         }
+    }
+
+    private fun awaitNode(description: String, match: () -> AccessibilityNodeInfo?): AccessibilityNodeInfo {
         val changes = LinkedBlockingQueue<Unit>(1)
         ui.setOnAccessibilityEventListener { changes.offer(Unit) }
         try {
@@ -132,7 +220,7 @@ class TodayMoveDeviceTest {
         match()?.let { return it }
         capture("missing-label")
         return requireNotNull(match()) {
-            "Missing Today label: $text. Visible labels: ${nodes().mapNotNull { it.text ?: it.contentDescription }}"
+            "Missing Today element: $description. Visible labels: ${nodes().mapNotNull { it.text ?: it.contentDescription }}"
         }
     }
 
@@ -161,7 +249,7 @@ class TodayMoveDeviceTest {
 
 private class TodayMoveFixture : TodayService {
     private val today = TodayDateHelper.localToday()
-    private val earlier = requireNotNull(TodayDateHelper.offset(today, -1))
+    val earlier = requireNotNull(TodayDateHelper.offset(today, -1))
     private val rows = mutableMapOf(
         today to listOf(row("today-last", "Today last note")),
         earlier to listOf(row("earlier-1", "Earlier note one"), row("earlier-2", "Earlier note two")),

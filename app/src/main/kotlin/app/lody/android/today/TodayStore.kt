@@ -226,7 +226,7 @@ class TodayStore(
     suspend fun runCommand(date: String, command: TodayCommandInput): TodayPageModel? =
         commandOutcome(date, command)?.page
 
-    private suspend fun commandOutcome(date: String, command: TodayCommandInput): TodayCommandOutcome? {
+    private suspend fun commandOutcome(date: String, command: TodayCommandInput, notifyFocus: Boolean = true): TodayCommandOutcome? {
         val current = _state.value
         if (!current.isPlaintext) return null
         if (date !in openDates) ensureLoaded(listOf(date))
@@ -236,13 +236,13 @@ class TodayStore(
             if (_state.value.ownerUserId != current.ownerUserId || date !in openDates) return null
             val other = result.otherPage
             if (other == null) {
-                applyPageUpdate(result.page, notifyFocus = true)
+                applyPageUpdate(result.page, notifyFocus = notifyFocus)
             } else {
                 linkedDates = setOf(date, other.date)
                 applyPageUpdate(result.page, notifyFocus = false)
                 applyPageUpdate(other, notifyFocus = false)
                 val focused = if (other.focusIntent != null) other else result.page
-                focused.focusIntent?.let { _focusEvents.tryEmit(TodayFocusEvent(focused.date, it)) }
+                if (notifyFocus) focused.focusIntent?.let { _focusEvents.tryEmit(TodayFocusEvent(focused.date, it)) }
             }
             result
         } catch (cancelled: CancellationException) {
@@ -260,6 +260,7 @@ class TodayStore(
         index: Int? = null,
         within: String? = null,
         sourceRows: List<TodayNodeRow> = _state.value.pages[date]?.visible.orEmpty(),
+        retainSelection: Boolean = false,
     ): Boolean {
         val owner = _state.value.ownerUserId
         if (date == targetDate || movingDates.isNotEmpty()) return false
@@ -274,7 +275,7 @@ class TodayStore(
         return try {
             ensureLoaded(listOf(targetDate))
             if (owner != _state.value.ownerUserId || date !in openDates || targetDate !in openDates) return false
-            val result = commandOutcome(date, TodayCommandInput.MoveAcross(roots, targetDate, parentId, index, within))
+            val result = commandOutcome(date, TodayCommandInput.MoveAcross(roots, targetDate, parentId, index, within), notifyFocus = retainSelection)
             result?.otherPage != null
         } finally {
             if (owner == _state.value.ownerUserId) movingDates = emptySet()
