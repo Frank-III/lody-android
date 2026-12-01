@@ -392,6 +392,7 @@ enum class TodayBatchAction {
     MoveUp,
     MoveDown,
     ConvertToTask,
+    MoveToToday,
     Copy,
     Delete,
     Done,
@@ -401,6 +402,7 @@ enum class TodayBatchAction {
 @Composable
 fun TodayBatchBar(
     selectedCount: Int,
+    canMoveToToday: Boolean,
     colors: TodayColors,
     onAction: (TodayBatchAction) -> Unit,
     modifier: Modifier = Modifier,
@@ -437,6 +439,11 @@ fun TodayBatchBar(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (canMoveToToday) {
+                BatchChip(LodyIcons.CalendarArrowUp, stringResource(R.string.today_batch_move_to_today), colors) {
+                    onAction(TodayBatchAction.MoveToToday)
+                }
+            }
             BatchChip(LodyIcons.ListTodo, stringResource(R.string.today_toolbar_todo), colors) {
                 onAction(TodayBatchAction.CycleTodo)
             }

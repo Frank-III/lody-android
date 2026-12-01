@@ -786,5 +786,9 @@
     "commit": "c10c58a5270412d9df6814504bfc359b8184bbe6",
     "pullRequest": "https://github.com/LodyAI/lody-ios/pull/250",
     "note": "Complete verbatim snapshot of packages/cloud-runtime from LodyAI/lody-ios@c10c58a5 (excluding Roost authoring source/generator), adopting LoroRepo IndexedDB persistence (workspace-repo.ts), staged explicit-ACK Flock appends (flock-stage.ts), pooled loro-ds-v1 WebSocket transport behind LODY_MOBILE_STREAMS_WS, shardHostSuffix routing, transient Repo room error recovery grace windows, and large-workspace meta Flock scan optimizations (range/prefix scans, includeRaw: false, creationOptionsChanged dedup, meta subscribe debounce/version dedup, incremental markSessionRead catalog patch). Pins loro-repo@0.29.2, @loro-dev/streams-client@0.17.1, @loro-dev/streams-crdt@0.26.2, and loro-crdt@1.19.1."
+  },
+  "todayCrossDay": {
+    "commit": "87e1551fe9810c36df6e50393daccfa443573ca6",
+    "note": "Complete verbatim iOS cloud-runtime snapshot with Today cross-day moves and linked undo. Dependencies and licenses are unchanged."
   }
 }

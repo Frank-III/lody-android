@@ -8,12 +8,15 @@ import android.content.Intent
 import android.content.IntentFilter
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,6 +67,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -74,6 +78,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -108,6 +114,7 @@ import app.lody.android.runtime.CreateRequest
 import app.lody.android.runtime.RuntimeScope
 import app.lody.android.runtime.StatusTier
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -156,8 +163,48 @@ private data class ActiveDragState(
     val pointerRootX: Float,
     val pointerRootY: Float,
     val plan: DragDropPlan?,
-    val crossDayDenied: Boolean = false,
+    val targetDate: String? = null,
+    val invalidDrop: Boolean = false,
 )
+
+/** Leaves taps and scrolling to the row's controls until a stationary hold lifts it. */
+private suspend fun PointerInputScope.detectTodayRowDrag(
+    onDragStart: (Offset) -> Unit,
+    onDrag: (Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+) = awaitEachGesture {
+    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+    val interrupted = withTimeoutOrNull(300) {
+        do {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val change = event.changes.singleOrNull() ?: return@withTimeoutOrNull true
+        } while (change.pressed && (change.position - down.position).getDistance() <= viewConfiguration.touchSlop)
+        true
+    }
+    if (interrupted == true) return@awaitEachGesture
+
+    onDragStart(down.position)
+    var previous = down.position
+    var released = false
+    try {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val change = event.changes.singleOrNull() ?: break
+            change.consume()
+            if (!change.pressed) {
+                released = true
+                onDragEnd()
+                break
+            }
+            val delta = change.position - previous
+            previous = change.position
+            if (delta != Offset.Zero) onDrag(delta)
+        }
+    } finally {
+        if (!released) onDragCancel()
+    }
+}
 
 /**
  * Computes the insertion target (parentId, childIndex, depth) for dropping [draggedIds] at [pointerY] / [pointerX]
@@ -170,11 +217,17 @@ internal fun computeDragDropPlan(
     pointerXdp: Float,
     pointerY: Float,
 ): DragDropPlan? {
-    val remaining = rows.filter { it.id !in draggedIds }
+    var draggedDepth: Int? = null
+    val remaining = rows.filter { row ->
+        val depth = draggedDepth
+        if (depth != null && row.depth > depth) return@filter false
+        draggedDepth = row.depth.takeIf { row.id in draggedIds }
+        draggedDepth == null
+    }
     if (remaining.isEmpty()) return DragDropPlan(null, 0, 0, pointerY)
     // Find insertion gap index among remaining visible rows.
-    var insertIdx = remaining.size
-    var insertLineY = rowBoundsRootY[remaining.last().id]?.second ?: pointerY
+    var insertIdx = 0
+    var insertLineY = pointerY
     for (i in remaining.indices) {
         val bounds = rowBoundsRootY[remaining[i].id] ?: continue
         val midY = (bounds.first + bounds.second) * 0.5f
@@ -183,6 +236,8 @@ internal fun computeDragDropPlan(
             insertLineY = bounds.first
             break
         }
+        insertIdx = i + 1
+        insertLineY = bounds.second
     }
     val above = if (insertIdx > 0) remaining[insertIdx - 1] else null
     val below = if (insertIdx < remaining.size) remaining[insertIdx] else null
@@ -371,7 +426,9 @@ fun TodayTabHost(
                     )
                 }
                 is TodayFocusTarget.BlockSelect -> {
-                    exitEditing()
+                    exitEditAndBatch()
+                    if (focusStack.lastOrNull()?.date != event.date) focusStack.clear()
+                    if (event.date !in store.state.value.streamDates) store.jumpToDate(event.date)
                     batchDate = event.date
                     batchIds = target.nodeIds
                     store.pinDate(event.date, true)
@@ -471,6 +528,16 @@ fun TodayTabHost(
         coroutineScope.launch { store.runCommand(date, command) }
     }
 
+    fun moveToToday(date: String, ids: List<String>, within: String?) {
+        val targetDate = state.localToday
+        val rows = if (within != null) activeSubtree?.visible.orEmpty() else state.pages[date]?.visible.orEmpty()
+        coroutineScope.launch {
+            if (!store.moveAcross(date, targetDate, ids, within = within, sourceRows = rows)) {
+                snackbar.showSnackbar(toastCrossDay)
+            }
+        }
+    }
+
     fun handleToolbarAction(action: TodayToolbarAction) {
         val current = editing ?: return
         val within = (currentFocus as? TodayFocusRoute.Node)?.rootNodeId
@@ -546,6 +613,7 @@ fun TodayTabHost(
             TodayBatchAction.Outdent -> runCommandAsync(date, TodayCommandInput.Outdent(ids, within = within))
             TodayBatchAction.MoveUp -> runCommandAsync(date, TodayCommandInput.MoveUp(ids))
             TodayBatchAction.MoveDown -> runCommandAsync(date, TodayCommandInput.MoveDown(ids))
+            TodayBatchAction.MoveToToday -> moveToToday(date, ids, within)
             TodayBatchAction.ConvertToTask -> {
                 if (ids.size != 1) return
                 val row = (state.pages[date]?.visible.orEmpty() + listOfNotNull(activeSubtree?.root) + activeSubtree?.visible.orEmpty())
@@ -614,7 +682,7 @@ fun TodayTabHost(
         return
     }
 
-    val activeEditingDate = editing?.date ?: currentFocus?.date ?: state.anchorDate
+    val activeEditingDate = editing?.date ?: batchDate ?: currentFocus?.date ?: state.anchorDate
     val activeEditingPage = state.pages[activeEditingDate]
 
     Box(
@@ -633,6 +701,7 @@ fun TodayTabHost(
                 } else todayTitleStr,
                 isPlaintext = state.isPlaintext,
                 isEditing = editing != null,
+                isBatchSelecting = batchIds.isNotEmpty(),
                 canUndo = activeEditingPage?.canUndo == true,
                 canRedo = activeEditingPage?.canRedo == true,
                 hasMultipleMembers = orderedMembers.size > 1,
@@ -823,11 +892,22 @@ fun TodayTabHost(
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             nodeMenuTarget = date to row
                         },
-                        onCommitMove = { date, ids, parentId, index ->
-                            runCommandAsync(date, TodayCommandInput.MoveTo(ids, parentId, index))
+                        onCommitMove = { date, targetDate, ids, parentId, index ->
+                            if (date == targetDate) {
+                                runCommandAsync(date, TodayCommandInput.MoveTo(ids, parentId, index))
+                            } else {
+                                coroutineScope.launch {
+                                    if (!store.moveAcross(date, targetDate, ids, parentId, index)) {
+                                        snackbar.showSnackbar(toastCrossDay)
+                                    }
+                                }
+                            }
                         },
-                        onCrossDayDenied = {
-                            coroutineScope.launch { snackbar.showSnackbar(toastCrossDay) }
+                        onHoverFoldedParent = { date, nodeId ->
+                            runCommandAsync(date, TodayCommandInput.SetCollapsed(nodeId, false))
+                        },
+                        onDragSource = { date, active ->
+                            if (active || date != batchDate) store.pinDate(date, active)
                         },
                         onCommitEdit = { date, nodeId, text, mentions, caret ->
                             runCommandAsync(date, TodayCommandInput.EditText(nodeId, text, mentions, caret))
@@ -900,6 +980,8 @@ fun TodayTabHost(
             } else if (batchIds.isNotEmpty()) {
                 TodayBatchBar(
                     selectedCount = batchIds.size,
+                    canMoveToToday = batchDate != state.localToday &&
+                        batchIds.any { it != (currentFocus as? TodayFocusRoute.Node)?.rootNodeId },
                     colors = colors,
                     onAction = ::handleBatchAction,
                 )
@@ -966,6 +1048,7 @@ fun TodayTabHost(
     nodeMenuTarget?.let { (date, row) ->
         TodayNodeMenuSheet(
             colors = colors,
+            canMoveToToday = date != state.localToday && row.id != (currentFocus as? TodayFocusRoute.Node)?.rootNodeId,
             onAction = { action ->
                 val within = (currentFocus as? TodayFocusRoute.Node)?.rootNodeId
                 when (action) {
@@ -975,6 +1058,7 @@ fun TodayTabHost(
                     }
                     TodayNodeMenuAction.CycleTodo -> runCommandAsync(date, TodayCommandInput.CycleTodo(listOf(row.id)))
                     TodayNodeMenuAction.ConvertToTask -> startConvertToTask(date, row)
+                    TodayNodeMenuAction.MoveToToday -> moveToToday(date, listOf(row.id), within)
                     TodayNodeMenuAction.Select -> enterBatch(date, listOf(row.id))
                     TodayNodeMenuAction.Copy -> coroutineScope.launch {
                         val extracted = store.extract(date, listOf(row.id)) ?: return@launch
@@ -1018,6 +1102,7 @@ private fun TodayTopBar(
     parentLabel: String,
     isPlaintext: Boolean,
     isEditing: Boolean,
+    isBatchSelecting: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
     hasMultipleMembers: Boolean,
@@ -1061,7 +1146,7 @@ private fun TodayTopBar(
         },
         actions = {
             if (!isPlaintext) return@TopAppBar
-            if (isEditing) {
+            if (isEditing || isBatchSelecting) {
                 IconButton(onClick = onUndo, enabled = canUndo) {
                     Icon(
                         LodyIcons.Undo,
@@ -1078,7 +1163,7 @@ private fun TodayTopBar(
                         modifier = Modifier.size(20.dp),
                     )
                 }
-                TextButton(onClick = onDoneEditing) {
+                if (isEditing) TextButton(onClick = onDoneEditing) {
                     Text(
                         stringResource(R.string.today_done),
                         fontSize = 16.sp,
@@ -1107,6 +1192,14 @@ private fun TodayTopBar(
                         )
                     }
                     DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                        if (canUndo) DropdownMenuItem(
+                            text = { Text(stringResource(R.string.today_action_undo)) },
+                            onClick = { moreOpen = false; onUndo() },
+                        )
+                        if (canRedo) DropdownMenuItem(
+                            text = { Text(stringResource(R.string.today_action_redo)) },
+                            onClick = { moreOpen = false; onRedo() },
+                        )
                         if (focusRoute == null && hasMultipleMembers) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.today_menu_view_member)) },
@@ -1194,8 +1287,9 @@ private fun TodayStreamContent(
     onTapMemberMention: (String) -> Unit,
     onTapAppend: (String) -> Unit,
     onOpenNodeMenu: (String, TodayNodeRow) -> Unit,
-    onCommitMove: (String, List<String>, String?, Int) -> Unit,
-    onCrossDayDenied: () -> Unit,
+    onCommitMove: (String, String, List<String>, String?, Int) -> Unit,
+    onDragSource: (String, Boolean) -> Unit,
+    onHoverFoldedParent: (String, String) -> Unit,
     onCommitEdit: (String, String, String, List<TodayMentionRef>, Int) -> Unit,
     onSplit: (String, String, Int) -> Unit,
     onEnterOnEmpty: (String, String) -> Unit,
@@ -1233,12 +1327,45 @@ private fun TodayStreamContent(
         }
     }
 
-    // Track screen-root Y bounds per row & per date section for browse-mode same-day drag reorder.
-    val rowBoundsRootY = remember { HashMap<String, Pair<Float, Float>>() }
-    val dateBoundsRootY = remember { HashMap<String, Pair<Float, Float>>() }
+    val itemBounds = remember(state.ownerUserId) { HashMap<String, Pair<Float, Float>>() }
+    val currentItems by rememberUpdatedState(flatItems.associateBy { it.key })
+    val currentPages by rememberUpdatedState(state.pages)
+    val currentDragSource by rememberUpdatedState(onDragSource)
+    val currentCommitMove by rememberUpdatedState(onCommitMove)
     var containerRootTopY by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-    var activeDrag by remember { mutableStateOf<ActiveDragState?>(null) }
+    var listRootLeftX by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    var listWidth by remember { mutableIntStateOf(0) }
+    var listRootTopY by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    var listHeight by remember { mutableIntStateOf(0) }
+    var activeDrag by remember(state.ownerUserId) { mutableStateOf<ActiveDragState?>(null) }
+    var settleJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var lastHapticDepth by remember { mutableIntStateOf(-1) }
+
+    LaunchedEffect(batchDate, batchIds, flatItems) {
+        if (batchDate == null || batchIds.isEmpty()) return@LaunchedEffect
+        val first = flatItems.indexOfFirst {
+            it is StreamListItem.RowItem && it.date == batchDate && it.row.id == batchIds.first()
+        }
+        if (first >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.index == first }) {
+            listState.scrollToItem(first)
+        }
+    }
+
+    val hoverDate = activeDrag?.targetDate
+    val hoverParent = activeDrag?.plan?.parentId
+    val latestExpand by rememberUpdatedState(onHoverFoldedParent)
+    LaunchedEffect(hoverDate, hoverParent) {
+        if (hoverDate == null || hoverParent == null) return@LaunchedEffect
+        if (currentPages[hoverDate]?.visible?.any { it.id == hoverParent && it.collapsed } == true) {
+            delay(500)
+            latestExpand(hoverDate, hoverParent)
+        }
+    }
+
+    fun recordBounds(item: StreamListItem): Modifier = Modifier.onGloballyPositioned { coords ->
+        val top = coords.positionInRoot().y
+        itemBounds[item.key] = top to (top + coords.size.height)
+    }
 
     Box(
         modifier = Modifier
@@ -1285,7 +1412,16 @@ private fun TodayStreamContent(
 
             LazyColumn(
                 state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier
+                    .onGloballyPositioned { coords ->
+                        val origin = coords.positionInRoot()
+                        listRootLeftX = origin.x
+                        listRootTopY = origin.y
+                        listWidth = coords.size.width
+                        listHeight = coords.size.height
+                    }
+                    .weight(1f)
+                    .fillMaxWidth(),
                 contentPadding = PaddingValues(bottom = bottomPadding + 72.dp),
             ) {
                 items(flatItems, key = { it.key }) { item ->
@@ -1297,12 +1433,7 @@ private fun TodayStreamContent(
                                 localToday = state.localToday,
                                 syncState = syncState,
                                 colors = colors,
-                                modifier = Modifier.onGloballyPositioned { coords ->
-                                    val top = coords.positionInRoot().y
-                                    val bottom = top + coords.size.height
-                                    val prev = dateBoundsRootY[item.date]
-                                    dateBoundsRootY[item.date] = if (prev == null) top to bottom else minOf(prev.first, top) to maxOf(prev.second, bottom)
-                                },
+                                modifier = recordBounds(item),
                                 onClick = { onTapDayHeader(item.date) },
                             )
                         }
@@ -1310,7 +1441,7 @@ private fun TodayStreamContent(
                             val row = item.row
                             val isEditingRow = editing?.date == item.date && editing.nodeId == row.id && !editing.isHeroTitle
                             val isSelected = isRowOrAncestorSelected(item.date, row)
-                            val highlightDepth = activeDrag?.takeIf { it.date == item.date && !it.crossDayDenied }?.plan?.depth
+                            val highlightDepth = activeDrag?.takeIf { it.targetDate == item.date }?.plan?.depth
                             val dragModifier = if (editing == null) {
                                 Modifier.pointerInput(item.date, row.id, batchIds) {
                                     var moved = false
@@ -1318,11 +1449,12 @@ private fun TodayStreamContent(
                                     var originRootY = 0f
                                     var currentRootX = 0f
                                     var currentRootY = 0f
-                                    detectDragGesturesAfterLongPress(
+                                    detectTodayRowDrag(
                                         onDragStart = { localOffset ->
                                             moved = false
-                                            val bounds = rowBoundsRootY["${item.date}:${row.id}"]
-                                            originRootX = localOffset.x
+                                            val bounds = itemBounds[item.key]
+                                            settleJob?.cancel()
+                                            originRootX = listRootLeftX + localOffset.x
                                             originRootY = (bounds?.first ?: containerRootTopY) + localOffset.y
                                             currentRootX = originRootX
                                             currentRootY = originRootY
@@ -1331,28 +1463,39 @@ private fun TodayStreamContent(
                                             val draggedIds = if (batchDate == item.date && row.id in batchIds) batchIds else listOf(row.id)
                                             activeDrag = ActiveDragState(item.date, row, draggedIds, currentRootX, currentRootY, null)
                                         },
-                                        onDrag = { change, dragAmount ->
-                                            change.consume()
+                                        onDrag = { dragAmount ->
                                             currentRootX += dragAmount.x
                                             currentRootY += dragAmount.y
                                             val distSq = (currentRootX - originRootX) * (currentRootX - originRootX) +
                                                 (currentRootY - originRootY) * (currentRootY - originRootY)
                                             if (!moved && distSq > with(density) { 10.dp.toPx() * 10.dp.toPx() }) {
                                                 moved = true
+                                                currentDragSource(item.date, true)
                                             }
                                             if (moved) {
-                                                val dayRows = state.pages[item.date]?.visible.orEmpty()
-                                                val dayRowBounds = dayRows.mapNotNull { r ->
-                                                    rowBoundsRootY["${item.date}:${r.id}"]?.let { r.id to it }
+                                                val visibleKeys = listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }
+                                                val withinList = currentRootX in listRootLeftX..(listRootLeftX + listWidth) &&
+                                                    currentRootY in listRootTopY..(listRootTopY + listHeight)
+                                                val target = if (withinList) {
+                                                    visibleKeys.firstNotNullOfOrNull { key ->
+                                                        val bounds = itemBounds[key]
+                                                        currentItems[key]?.takeIf {
+                                                            bounds != null && currentRootY >= bounds.first && currentRootY < bounds.second
+                                                        }
+                                                    }
+                                                } else null
+                                                val targetDate = target?.date
+                                                val day = targetDate?.let(currentPages::get)
+                                                val rowBounds = visibleKeys.mapNotNull { key ->
+                                                    val entry = currentItems[key] as? StreamListItem.RowItem
+                                                    val bounds = itemBounds[key]
+                                                    if (entry != null && entry.date == targetDate && bounds != null) entry.row.id to bounds else null
                                                 }.toMap()
-                                                val minDayY = dayRowBounds.values.minOfOrNull { it.first } ?: Float.MIN_VALUE
-                                                val maxDayY = dayRowBounds.values.maxOfOrNull { it.second } ?: Float.MAX_VALUE
-                                                val crossDay = currentRootY < minDayY - 48f || currentRootY > maxDayY + 64f
-                                                val plan = if (crossDay) null else computeDragDropPlan(
-                                                    rows = dayRows,
-                                                    rowBoundsRootY = dayRowBounds,
-                                                    draggedIds = (activeDrag?.draggedIds ?: listOf(row.id)).toSet(),
-                                                    pointerXdp = with(density) { currentRootX.toDp().value },
+                                                val plan = if (day == null) null else computeDragDropPlan(
+                                                    rows = day.visible,
+                                                    rowBoundsRootY = rowBounds,
+                                                    draggedIds = if (targetDate == item.date) activeDrag?.draggedIds.orEmpty().toSet() else emptySet(),
+                                                    pointerXdp = with(density) { (currentRootX - listRootLeftX).toDp().value },
                                                     pointerY = currentRootY,
                                                 )
                                                 if (plan != null && plan.depth != lastHapticDepth) {
@@ -1363,24 +1506,37 @@ private fun TodayStreamContent(
                                                     pointerRootX = currentRootX,
                                                     pointerRootY = currentRootY,
                                                     plan = plan,
-                                                    crossDayDenied = crossDay,
+                                                    targetDate = targetDate,
+                                                    invalidDrop = plan == null,
                                                 )
                                             }
                                         },
                                         onDragEnd = {
                                             val finished = activeDrag
-                                            activeDrag = null
                                             if (!moved) {
+                                                activeDrag = null
                                                 onOpenNodeMenu(item.date, row)
-                                            } else if (finished != null) {
-                                                if (finished.crossDayDenied) {
-                                                    onCrossDayDenied()
-                                                } else if (finished.plan != null) {
-                                                    onCommitMove(finished.date, finished.draggedIds, finished.plan.parentId, finished.plan.index)
+                                            } else {
+                                                val targetDate = finished?.targetDate
+                                                val plan = finished?.plan
+                                                if (finished != null && targetDate != null && plan != null) {
+                                                    activeDrag = null
+                                                    currentCommitMove(finished.date, targetDate, finished.draggedIds, plan.parentId, plan.index)
+                                                } else if (finished != null) {
+                                                    settleJob = coroutineScope.launch {
+                                                        animate(finished.pointerRootY, originRootY, animationSpec = tween(150)) { value, _ ->
+                                                            activeDrag = finished.copy(pointerRootY = value)
+                                                        }
+                                                        activeDrag = null
+                                                    }
                                                 }
+                                                currentDragSource(item.date, false)
                                             }
                                         },
-                                        onDragCancel = { activeDrag = null },
+                                        onDragCancel = {
+                                            activeDrag = null
+                                            if (moved) currentDragSource(item.date, false)
+                                        },
                                     )
                                 }
                             } else Modifier
@@ -1397,11 +1553,7 @@ private fun TodayStreamContent(
                                 snapshot = snapshot,
                                 members = members,
                                 colors = colors,
-                                modifier = Modifier
-                                    .onGloballyPositioned { coords ->
-                                        val top = coords.positionInRoot().y
-                                        rowBoundsRootY["${item.date}:${row.id}"] = top to (top + coords.size.height)
-                                    }
+                                modifier = recordBounds(item)
                                     .then(dragModifier)
                                     .alpha(if (activeDrag?.row?.id == row.id && activeDrag?.plan != null) 0.35f else 1f),
                                 onTapTreeSlot = { onTapTreeSlot(item.date, row) },
@@ -1424,7 +1576,7 @@ private fun TodayStreamContent(
                                 if (item.isEmpty) R.string.today_placeholder_add_note else R.string.today_placeholder_append_note,
                             )
                             Box(
-                                modifier = Modifier
+                                modifier = recordBounds(item)
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
                                     .clickable { onTapAppend(item.date) }
@@ -1458,28 +1610,28 @@ private fun TodayStreamContent(
                     )
                 }
             }
-            if (drag.plan != null || drag.crossDayDenied) {
+            if (drag.plan != null || drag.invalidDrop) {
                 val cardY = (drag.pointerRootY - containerRootTopY - with(density) { 44.dp.toPx() }).roundToInt()
                 Row(
                     modifier = Modifier
                         .offset { IntOffset(with(density) { 24.dp.toPx() }.roundToInt(), cardY) }
                         .shadow(8.dp, RoundedCornerShape(12.dp))
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (drag.crossDayDenied) colors.dangerFill else colors.elevatedSurface)
+                        .background(if (drag.invalidDrop) colors.dangerFill else colors.elevatedSurface)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        if (drag.crossDayDenied) stringResource(R.string.today_drag_cross_day_denied)
+                        if (drag.invalidDrop) stringResource(R.string.today_drag_cross_day_denied)
                         else drag.row.text.replace(TodayRichTextCodec.MENTION_CHAR, '•').ifBlank { stringResource(R.string.today_node_untitled) },
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (drag.crossDayDenied) colors.danger else colors.label,
+                        color = if (drag.invalidDrop) colors.danger else colors.label,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (!drag.crossDayDenied && drag.row.descendantCount > 0) {
+                    if (!drag.invalidDrop && drag.row.descendantCount > 0) {
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
