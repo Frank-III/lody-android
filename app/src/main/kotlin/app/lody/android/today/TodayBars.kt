@@ -487,15 +487,24 @@ private fun BatchChip(
 ) {
     val bg = if (destructive) colors.dangerFill else colors.cardFill
     val fg = if (destructive) colors.danger else colors.label
-    Box(
+    Column(
         modifier = modifier
             .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(bg)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .alpha(if (enabled) 1f else 0.38f),
-        contentAlignment = Alignment.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
     ) {
-        Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(18.dp))
+        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
+        Text(
+            label,
+            color = fg,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }

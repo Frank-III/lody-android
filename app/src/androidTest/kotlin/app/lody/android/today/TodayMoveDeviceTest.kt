@@ -130,11 +130,16 @@ class TodayMoveDeviceTest {
                 R.string.today_toolbar_move_up, R.string.today_toolbar_move_down,
                 R.string.today_action_convert_to_task, R.string.today_action_copy, R.string.today_action_delete,
             )) {
-                var item = find(context.getString(action))
+                val label = context.getString(action)
+                val visibleLabel = awaitNode(label) {
+                    nodes().lastOrNull { it.isVisibleToUser && it.text?.toString() == label }
+                }
+                var item = visibleLabel
                 while (!item.isClickable) item = requireNotNull(item.parent)
                 val frame = bounds(item)
                 assertTrue(frame.left >= 0 && frame.right <= width)
                 assertTrue(frame.width() / metrics.density >= 43.5f && frame.height() / metrics.density >= 43.5f)
+                assertTrue("Visible label for $label", !bounds(visibleLabel).isEmpty && frame.contains(bounds(visibleLabel)))
             }
             capture("narrow-batch-bar")
             val secondRow = bounds(find("Earlier note two"))
