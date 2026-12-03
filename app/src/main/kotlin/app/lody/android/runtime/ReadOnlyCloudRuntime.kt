@@ -36,7 +36,7 @@ internal class ReadOnlyCloudRuntime(
             runtime.events.collect { event ->
                 if (event.generation != state.value.generation) return@collect
                 val requested = event.event
-                if (requested == RuntimeEvent.GrantRequested) refresh()
+                if (requested == RuntimeEvent.GrantRequested) refresh(forceFresh = true)
                 else if (requested is RuntimeEvent.MachineTokenRequested) mint(requested, event.generation)
                 else mutableEvents.emit(event)
             }
@@ -44,12 +44,13 @@ internal class ReadOnlyCloudRuntime(
         tasks.launch {
             state.map { it.phase to it.generation }.distinctUntilChanged().collect { (phase, _) ->
                 grantJob?.cancel(); grantJob = null
-                if (phase == RuntimePhase.READY) refresh()
+                if (phase == RuntimePhase.READY) refresh(forceFresh = false)
             }
         }
         runtime.start()
     }
-    private fun refresh() {
+    private fun refresh(forceFresh: Boolean) {
+        if (forceFresh) firstGrant = null
         if (!foreground || state.value.phase != RuntimePhase.READY || grantJob?.isActive == true) return
         val generation = state.value.generation
         grantJob = lifetime?.launch {
