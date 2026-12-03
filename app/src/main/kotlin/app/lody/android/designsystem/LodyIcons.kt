@@ -248,6 +248,8 @@ object LodyIcons {
         )
     }
 
+    /** iOS `checkmark.circle`: Settle. */
+
     val Back: ImageVector by lazy {
         lodyIcon(
             "Back",
@@ -288,6 +290,15 @@ object LodyIcons {
         lodyIcon(
             "Stop",
             "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2Z",
+        )
+    }
+
+    /** Filled rounded square: the composer send button's Stop glyph (web's send → stop button). */
+    val StopFilled: ImageVector by lazy {
+        lodyIcon(
+            "StopFilled",
+            "M8 4h8a4 4 0 0 1 4 4v8a4 4 0 0 1 -4 4h-8a4 4 0 0 1 -4 -4v-8a4 4 0 0 1 4 -4Z",
+            filled = true,
         )
     }
 
@@ -371,6 +382,8 @@ object LodyIcons {
         )
     }
 
+    /** iOS `trash`: the More menu's Delete icon, a plain can without Lucide's inner lines. */
+
     val Share: ImageVector by lazy {
         lodyIcon(
             "Share",
@@ -379,6 +392,8 @@ object LodyIcons {
             "M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8",
         )
     }
+
+    /** iOS `square.and.arrow.up`: Share, a taller open box than Lucide's tray. */
 
     val Download: ImageVector by lazy {
         lodyIcon(
@@ -434,6 +449,8 @@ object LodyIcons {
             "M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11",
         )
     }
+
+    /** iOS `arrow.uturn.backward.circle`: Move to Focus. */
 
     val Star: ImageVector by lazy {
         lodyIcon(
@@ -552,6 +569,8 @@ object LodyIcons {
             "M5 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0Z",
         )
     }
+
+    /** iOS `person.crop.circle.badge.checkmark`: Change owner, as the More menu presents it. */
 
     val Agent: ImageVector by lazy {
         lodyIcon(
@@ -955,6 +974,8 @@ object LodyIcons {
         )
     }
 
+    /** iOS `calendar.badge.plus`: Add to Today, with the badge the native menu draws. */
+
     val Redo: ImageVector by lazy {
         lodyIcon(
             "Redo",
@@ -1151,7 +1172,12 @@ object LodyIcons {
     }
 }
 
-private fun lodyIcon(name: String, vararg paths: String, strokeWidth: Float = 1.75f): ImageVector =
+private fun lodyIcon(
+    name: String,
+    vararg paths: String,
+    strokeWidth: Float = 1.75f,
+    filled: Boolean = false,
+): ImageVector =
     ImageVector.Builder(
         name = "Lody.$name",
         defaultWidth = 24.dp,
@@ -1162,8 +1188,9 @@ private fun lodyIcon(name: String, vararg paths: String, strokeWidth: Float = 1.
         for (d in paths) {
             addPath(
                 pathData = addPathNodes(d),
-                stroke = SolidColor(Color.Black),
-                strokeLineWidth = strokeWidth,
+                fill = if (filled) SolidColor(Color.Black) else null,
+                stroke = if (filled) null else SolidColor(Color.Black),
+                strokeLineWidth = if (filled) 0f else strokeWidth,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             )

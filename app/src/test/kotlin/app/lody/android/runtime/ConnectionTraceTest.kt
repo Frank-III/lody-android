@@ -44,6 +44,19 @@ class ConnectionTraceTest {
                 elapsedMs = 700,
             ),
         )
+        // Connect and repo join stages from main remain allowlisted alongside repo_* diagnostics.
+        assertEquals(
+            "750 repo_join stream=meta",
+            ConnectionTrace.formatDiagnostic(stage = "repo_join", stream = "meta", elapsedMs = 750),
+        )
+        assertEquals(
+            "800 connect_ok",
+            ConnectionTrace.formatDiagnostic(stage = "connect_ok", elapsedMs = 800),
+        )
+        assertEquals(
+            "810 connect_failed",
+            ConnectionTrace.formatDiagnostic(stage = "connect_failed", elapsedMs = 810),
+        )
     }
 
     @Test
