@@ -24,8 +24,10 @@ import androidx.window.layout.WindowMetricsCalculator
 import app.lody.android.designsystem.LodyBreakpoint
 
 /**
- * Window presentation modes mirroring iOS `LodyHomeLayout` (`compact`, `tall`, `wide`, `book`)
- * plus Android's horizontal-hinge `Tabletop` posture.
+ * Window presentation modes adapted from iOS `LodyHomeLayout` (`compact`, `tall`, `wide`, `book`)
+ * plus Android's horizontal-hinge `Tabletop` posture. Unlike iOS (which uses `tall` for all
+ * regular portrait windows), Android promotes `>=680dp` unfolded foldables to `Wide` so inner
+ * square/portrait foldable displays keep a persistent collapsible sidebar beside the active chat.
  */
 enum class HomeLayoutMode {
     /** Single-pane navigation stack: cover screen, standard phones, or compact-height windows. */
@@ -244,6 +246,61 @@ fun resolveAdaptivePaneVisibility(
         )
     }
 }
+
+/** Settings sub-pages lifted to [HomeActivity] so fold/unfold preserves the open Settings route. */
+enum class SettingsDestination {
+    Agents,
+    Preferences,
+    Roles,
+    Shortcuts,
+    GitHub,
+    Members,
+    Projects,
+}
+
+/** Which sidebar surface toggling `PanelLeft` controls for the current layout and inspector state. */
+enum class SidebarToggleAction {
+    ToggleOverlayDrawer,
+    ToggleInlineSidebar,
+    None,
+}
+
+fun resolveSidebarToggleAction(
+    layout: AdaptiveHomeLayout,
+    visibility: AdaptivePaneVisibility,
+    inspectorOpen: Boolean,
+): SidebarToggleAction = when {
+    layout.isTall || visibility.bookInspectorSwap || (layout.isWide && inspectorOpen && !layout.supportsThreePanes) ->
+        SidebarToggleAction.ToggleOverlayDrawer
+    layout.isWide -> SidebarToggleAction.ToggleInlineSidebar
+    else -> SidebarToggleAction.None
+}
+
+/**
+ * Compact / Tabletop navigation destination. Preserves an active create draft or non-Chats tab
+ * when folding from a regular multi-pane window instead of dropping back into a kept `selectedId`.
+ */
+fun resolveCompactRoute(
+    selectedId: String?,
+    creating: Boolean,
+    homeTab: HomeTab,
+): String = when {
+    creating -> "create"
+    homeTab != HomeTab.Chats -> "home"
+    selectedId != null -> selectedId
+    else -> "home"
+}
+
+/**
+ * The conversation id actually on screen right now, used for read receipts and Tab browsing so
+ * backgrounded selections (e.g. while viewing Today/Schedules/Settings or creating a chat in a
+ * regular split layout) are never silently marked read.
+ */
+fun visibleConversationId(
+    selectedId: String?,
+    creating: Boolean,
+    homeTab: HomeTab,
+): String? = selectedId?.takeIf { !creating && homeTab == HomeTab.Chats }
 
 internal fun FoldingFeature.toHingeFeature(density: Density): HingeFeature = with(density) {
     HingeFeature(

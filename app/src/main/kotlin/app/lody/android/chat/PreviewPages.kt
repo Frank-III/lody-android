@@ -58,7 +58,8 @@ private fun FullScreenPage(onClose: () -> Unit, inInspector: Boolean = false, co
         BackHandler(onBack = onClose)
         Column(
             Modifier.fillMaxSize().background(LodyTheme.colors.bgBase)
-                .statusBarsPadding().navigationBarsPadding(),
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom)),
             content = content,
         )
     } else {

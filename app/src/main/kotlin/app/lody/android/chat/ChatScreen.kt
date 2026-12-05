@@ -2260,15 +2260,29 @@ fun ChatScreen(repository: ChatRepository, scope: RuntimeScope, id: String, cont
     ) { padding ->
         val headerRoom = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding() + headerHeight
         val density = LocalDensity.current
+        // Only split across the horizontal hinge while the lower half can fit the composer; when
+        // the soft keyboard shrinks the container, yield to normal stacked layout so the composer
+        // stays clear above the IME.
+        val activeTabletopHinge = tabletopHinge?.takeIf { hinge ->
+            if (containerHeightPx <= 0) true
+            else {
+                val containerDp = with(density) { containerHeightPx.toDp() }
+                val dockDp = with(density) { bottomDockHeightPx.toDp() }.coerceAtLeast(120.dp)
+                containerDp >= hinge.topHeightDp + hinge.hingeHeightDp + dockDp
+            }
+        }
         // The composer never rises under the floating header: when the room above the composer and
         // keyboard is smaller than the header, the @ panel gives up rows first, down to its
-        // minimum, since its lists scroll (iOS `ChatComposerView.fitPageRoom`). Computing this
-        // from the column and bottom chrome avoids feeding `MentionDock`'s own expand animation
-        // back through the transcript box's `onSizeChanged`.
-        val mentionDockHeight = remember(headerRoom, density) {
+        // minimum, since its lists scroll (iOS `ChatComposerView.fitPageRoom`). In Tabletop mode
+        // the mention dock fits inside the lower half below the hinge.
+        val mentionDockHeight = remember(headerRoom, density, activeTabletopHinge) {
             derivedStateOf {
                 with(density) {
-                    fitMentionDockHeight(columnHeightPx.toDp(), headerRoom, chromeHeightPx.toDp())
+                    val available = if (activeTabletopHinge != null) {
+                        (columnHeightPx.toDp() - activeTabletopHinge.topHeightDp - activeTabletopHinge.hingeHeightDp).coerceAtLeast(0.dp)
+                    } else columnHeightPx.toDp()
+                    val topClearance = if (activeTabletopHinge != null) LodySpacing.sm else headerRoom
+                    fitMentionDockHeight(available, topClearance, chromeHeightPx.toDp())
                 }
             }
         }
@@ -2299,17 +2313,6 @@ fun ChatScreen(repository: ChatRepository, scope: RuntimeScope, id: String, cont
             val closedOrDraft = context.session?.isTabClosed == true || creationUnconfirmed || isDraftTab
             val liveStatusLabel = if (closedOrDraft) null else rememberLiveStatusLabel(liveStatus)
             val top = headerRoom
-            // Only split across the horizontal hinge while the lower half can fit the composer; when
-            // the soft keyboard shrinks the container, yield to normal stacked layout so the composer
-            // stays clear above the IME.
-            val activeTabletopHinge = tabletopHinge?.takeIf { hinge ->
-                if (containerHeightPx <= 0) true
-                else {
-                    val containerDp = with(density) { containerHeightPx.toDp() }
-                    val dockDp = with(density) { bottomDockHeightPx.toDp() }.coerceAtLeast(120.dp)
-                    containerDp >= hinge.topHeightDp + hinge.hingeHeightDp + dockDp
-                }
-            }
             val transcriptAreaModifier = if (activeTabletopHinge != null) {
                 Modifier.fillMaxWidth().height(activeTabletopHinge.topHeightDp).clipToBounds()
             } else {
@@ -2398,16 +2401,7 @@ fun ChatScreen(repository: ChatRepository, scope: RuntimeScope, id: String, cont
             }
             val connectionSlot = chatConnectionOverlaySlot(closedOrDraft, status, connectingShown)
             val showScrollToLatest = context.session?.isTabClosed != true && !atLatest && all.isNotEmpty()
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .then(
-                        if (activeTabletopHinge != null) {
-                            Modifier.padding(top = activeTabletopHinge.topHeightDp + activeTabletopHinge.hingeHeightDp)
-                        } else Modifier,
-                    ),
-            ) {
+            val transcriptOverlays: @Composable () -> Unit = {
                 if (connectionSlot != null || showScrollToLatest) {
                     ScopedOverlayVisibility({ overlayCrowded.value }) {
                         Box(Modifier.zIndex(1f).fillMaxWidth().padding(bottom = LodySpacing.sm)) {
@@ -2446,6 +2440,31 @@ fun ChatScreen(repository: ChatRepository, scope: RuntimeScope, id: String, cont
                             }
                         }
                     }
+                }
+            }
+            if (activeTabletopHinge != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth()
+                        .height(activeTabletopHinge.topHeightDp),
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    transcriptOverlays()
+                }
+            }
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .then(
+                        if (activeTabletopHinge != null) {
+                            Modifier.padding(top = activeTabletopHinge.topHeightDp + activeTabletopHinge.hingeHeightDp)
+                        } else Modifier,
+                    ),
+            ) {
+                if (activeTabletopHinge == null) {
+                    transcriptOverlays()
                 }
                 Box(Modifier.fillMaxWidth().onSizeChanged { bottomDockHeightPx = it.height }) {
                     if (selectingForShare && context.session?.isTabClosed != true) {

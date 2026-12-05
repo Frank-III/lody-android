@@ -6,12 +6,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -65,9 +68,13 @@ class ChatInspectorHost {
     val isOpen: Boolean get() = content != null
 
     internal fun attach(key: Any, panel: @Composable () -> Unit, onDismiss: () -> Unit) {
+        val replacedDismiss = if (activeKey != null && activeKey != key) dismissAction else null
         activeKey = key
         content = panel
         dismissAction = onDismiss
+        // Dismiss any previously docked panel after installing the new key so its state flag clears
+        // (matching iOS `clearInspector()`) while its `onDispose` detach becomes a no-op.
+        replacedDismiss?.invoke()
     }
 
     internal fun detach(key: Any) {
@@ -91,7 +98,7 @@ class ChatInspectorHost {
 /**
  * Renders [docked] into [host] when a side-by-side inspector column is available, or falls back to
  * [fallback] (modal sheet / full-screen dialog) on Compact, Tall, and Tabletop layouts. Switching
- * postures while open moves the panel between docked and modal without losing which panel is open.
+ * postures while open keeps the same panel open as it transitions between docked and modal.
  */
 @Composable
 internal fun InspectorSlot(
@@ -126,7 +133,9 @@ internal fun DockedInspectorFrame(
         Modifier
             .fillMaxSize()
             .background(colors.bgBase)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End + WindowInsetsSides.Bottom)),
+            // Keep bottom clear of navigation bars / cutouts without reacting to the chat composer's IME.
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom)),
     ) {
         Row(
             Modifier

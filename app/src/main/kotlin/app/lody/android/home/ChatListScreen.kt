@@ -312,6 +312,12 @@ fun ChatListScreen(
     sidebarMode: Boolean = false,
     /** Triggered by the sidebar bottom bar's "+" action when Schedules is open in the detail pane. */
     onNewSchedule: (() -> Unit)? = null,
+    /** Lifted Settings sub-route shared with [AdaptiveSettingsDetailPane] across fold/unfold. */
+    settingsDestination: SettingsDestination? = null,
+    onSettingsDestinationChange: ((SettingsDestination?) -> Unit)? = null,
+    /** Lifted Schedule editor id (`"+"` for new) shared with [AdaptiveSchedulesDetailPane] across fold/unfold. */
+    scheduleEditorId: String? = null,
+    onScheduleEditorIdChange: ((String?) -> Unit)? = null,
 ) {
     val colors = LodyTheme.colors
     val chatsListState = rememberLazyListState()
@@ -360,26 +366,27 @@ fun ChatListScreen(
     val notice = { text: String -> notices.launch { snackbar.showSnackbar(text) }; Unit }
     // Schedules: the list for this workspace and the open editor (a schedule id or [NEW_SCHEDULE]).
     val scheduleList = app.lody.android.schedules.rememberSchedulesState(schedules, scope)
-    var agentsOpen by rememberSaveable(scope) { mutableStateOf(false) }
-    var preferencesOpen by rememberSaveable { mutableStateOf(false) }
-    var rolesOpen by rememberSaveable(scope) { mutableStateOf(false) }
-    var shortcutsOpen by rememberSaveable(scope) { mutableStateOf(false) }
-    var githubOpen by rememberSaveable(scope) { mutableStateOf(false) }
-    var membersOpen by rememberSaveable(scope) { mutableStateOf(false) }
-    var projectsOpen by rememberSaveable(scope) { mutableStateOf(false) }
+    var localSettingsDestination by rememberSaveable(scope) { mutableStateOf<SettingsDestination?>(null) }
+    val activeSettingsDestination = if (onSettingsDestinationChange != null) settingsDestination else localSettingsDestination
+    val setSettingsDestination: (SettingsDestination?) -> Unit = { next ->
+        if (onSettingsDestinationChange != null) onSettingsDestinationChange(next) else localSettingsDestination = next
+    }
     val deferredMessage = stringResource(R.string.settings_deferred)
     // The screen owns the pill's shown state so the workspace capsule can collapse with it.
     val syncShown = rememberHomeSyncShown(state.sync)
-    var scheduleEditor by rememberSaveable(scope) { mutableStateOf<String?>(null) }
+    var localScheduleEditor by rememberSaveable(scope) { mutableStateOf<String?>(null) }
+    val activeScheduleEditor = if (onScheduleEditorIdChange != null) scheduleEditorId else localScheduleEditor
+    val setScheduleEditor: (String?) -> Unit = { next ->
+        if (onScheduleEditorIdChange != null) onScheduleEditorIdChange(next) else localScheduleEditor = next
+    }
     LaunchedEffect(tab, scheduleList, state.sync) {
         if (tab == HomeTab.Schedules) scheduleList?.refresh()
     }
     LaunchedEffect(externalTodayTarget) {
         if (externalTodayTarget != null) {
             searching = false; query = ""
-            preferencesOpen = false; shortcutsOpen = false; githubOpen = false
-            projectsOpen = false; rolesOpen = false; agentsOpen = false
-            scheduleEditor = null
+            setSettingsDestination(null)
+            setScheduleEditor(null)
             setTab(HomeTab.Today)
         }
     }
@@ -539,44 +546,49 @@ fun ChatListScreen(
 
     BackHandler(enabled = searching) { closeSearch() }
 
-    if (preferencesOpen) {
-        PreferencesScreen(accountId = scope?.accountId, onBack = { preferencesOpen = false })
-        return
-    }
-    if (shortcutsOpen) {
-        ShortcutsScreen(state, shortcutSettings, scope, settingsCache, onBack = { shortcutsOpen = false })
-        return
-    }
-    if (githubOpen) {
-        GitHubSettingsScreen(githubSettings, scope, onBack = { githubOpen = false })
-        return
-    }
-    if (membersOpen) {
-        WorkspaceMembersScreen(workspaceMembers, scope, state.workspaces.firstOrNull { it.id == scope?.workspaceId }, onBack = { membersOpen = false })
-        return
-    }
-    if (projectsOpen) {
-        ProjectGroupsScreen(state, creation, scope, projectVisibility, settingsCache, onBack = { projectsOpen = false })
-        return
-    }
-    if (rolesOpen) {
-        RolesScreen(state, roleSettings, scope, settingsCache, onBack = { rolesOpen = false })
-        return
-    }
-    if (agentsOpen) {
-        AgentSettingsScreen(state, agentProviders, scope, onBack = { agentsOpen = false })
-        return
-    }
+    if (!sidebarMode) {
+        when (activeSettingsDestination) {
+            SettingsDestination.Preferences -> {
+                PreferencesScreen(accountId = scope?.accountId, onBack = { setSettingsDestination(null) })
+                return
+            }
+            SettingsDestination.Shortcuts -> {
+                ShortcutsScreen(state, shortcutSettings, scope, settingsCache, onBack = { setSettingsDestination(null) })
+                return
+            }
+            SettingsDestination.GitHub -> {
+                GitHubSettingsScreen(githubSettings, scope, onBack = { setSettingsDestination(null) })
+                return
+            }
+            SettingsDestination.Members -> {
+                WorkspaceMembersScreen(workspaceMembers, scope, state.workspaces.firstOrNull { it.id == scope?.workspaceId }, onBack = { setSettingsDestination(null) })
+                return
+            }
+            SettingsDestination.Projects -> {
+                ProjectGroupsScreen(state, creation, scope, projectVisibility, settingsCache, onBack = { setSettingsDestination(null) })
+                return
+            }
+            SettingsDestination.Roles -> {
+                RolesScreen(state, roleSettings, scope, settingsCache, onBack = { setSettingsDestination(null) })
+                return
+            }
+            SettingsDestination.Agents -> {
+                AgentSettingsScreen(state, agentProviders, scope, onBack = { setSettingsDestination(null) })
+                return
+            }
+            null -> Unit
+        }
 
-    val editing = scheduleEditor
-    if (editing != null && scheduleList != null) {
-        // Full screen over Home, like a new chat; the list keeps its state underneath.
-        app.lody.android.schedules.ScheduleEditorScreen(
-            scheduleList, editing.takeUnless { it == NEW_SCHEDULE }, state.snapshot, creation,
-            onClose = { scheduleEditor = null }, onNotice = notice,
-            onOpenSession = { scheduleEditor = null; onOpenSession(it) },
-        )
-        return
+        val editing = activeScheduleEditor
+        if (editing != null && scheduleList != null) {
+            // Full screen over Home, like a new chat; the list keeps its state underneath.
+            app.lody.android.schedules.ScheduleEditorScreen(
+                scheduleList, editing.takeUnless { it == NEW_SCHEDULE }, state.snapshot, creation,
+                onClose = { setScheduleEditor(null) }, onNotice = notice,
+                onOpenSession = { setScheduleEditor(null); onOpenSession(it) },
+            )
+            return
+        }
     }
 
     val archivedPage = archived && tab == HomeTab.Chats
@@ -670,7 +682,7 @@ fun ChatListScreen(
         },
         bottomBar = {
             if (!searching && !(tab == HomeTab.Today && hideBottomBarForToday)) {
-                val adds = activeTab == HomeTab.Schedules && (scheduleList != null || onNewSchedule != null)
+                val adds = activeTab == HomeTab.Schedules && (if (sidebarMode) onNewSchedule != null else scheduleList != null)
                 HomeBottomBar(
                     selected = activeTab,
                     collapsed = !sidebarMode && tab == HomeTab.Chats && barCollapsed,
@@ -686,7 +698,7 @@ fun ChatListScreen(
                         if (state.workspaces.firstOrNull { it.id == state.workspaceId }?.contentMode != app.lody.android.auth.WorkspaceContentMode.PLAINTEXT) {
                             notice(state.placeholder)
                         } else if (adds) {
-                            if (sidebarMode && onNewSchedule != null) onNewSchedule() else scheduleEditor = NEW_SCHEDULE
+                            if (sidebarMode && onNewSchedule != null) onNewSchedule() else setScheduleEditor(NEW_SCHEDULE)
                         } else {
                             onNewChat()
                         }
@@ -738,8 +750,8 @@ fun ChatListScreen(
             tab == HomeTab.Schedules -> Box(Modifier.fillMaxSize().lodyBackdropSource(backdrop)) {
                 app.lody.android.schedules.SchedulesList(
                     scheduleList, if (searching) query else "", showFinished, { showFinished = true }, padding,
-                    onOpen = { scheduleEditor = it.scheduleId },
-                    onNew = { scheduleEditor = NEW_SCHEDULE },
+                    onOpen = { setScheduleEditor(it.scheduleId) },
+                    onNew = { setScheduleEditor(NEW_SCHEDULE) },
                     onOpenSession = onOpenSession,
                     onNotice = notice,
                     snapshot = state.snapshot,
@@ -782,7 +794,17 @@ fun ChatListScreen(
                 selectedSessionId = selectedSessionId,
             )
             else -> Box(Modifier.fillMaxSize().lodyBackdropSource(backdrop)) {
-                SettingsHome(state, padding, onSelectWorkspace, onSignOut, onAgents = { agentsOpen = true }, onPreferences = { preferencesOpen = true }, onRoles = { rolesOpen = true }, onShortcuts = { shortcutsOpen = true }, onGitHub = { githubOpen = true }, onProjects = { projectsOpen = true }, onMembers = { membersOpen = true }, onDeferred = { notice(deferredMessage) })
+                SettingsHome(
+                    state, padding, onSelectWorkspace, onSignOut,
+                    onAgents = { setSettingsDestination(SettingsDestination.Agents) },
+                    onPreferences = { setSettingsDestination(SettingsDestination.Preferences) },
+                    onRoles = { setSettingsDestination(SettingsDestination.Roles) },
+                    onShortcuts = { setSettingsDestination(SettingsDestination.Shortcuts) },
+                    onGitHub = { setSettingsDestination(SettingsDestination.GitHub) },
+                    onProjects = { setSettingsDestination(SettingsDestination.Projects) },
+                    onMembers = { setSettingsDestination(SettingsDestination.Members) },
+                    onDeferred = { notice(deferredMessage) },
+                )
             }
         }
     }

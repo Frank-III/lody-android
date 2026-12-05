@@ -60,8 +60,10 @@ import app.lody.android.home.HingeFeature
 import app.lody.android.home.HingeOrientation
 import app.lody.android.home.HomeSyncState
 import app.lody.android.home.HomeTab
+import app.lody.android.home.SidebarToggleAction
 import app.lody.android.home.rememberAdaptiveHomeLayout
 import app.lody.android.home.resolveAdaptivePaneVisibility
+import app.lody.android.home.resolveSidebarToggleAction
 import app.lody.android.runtime.CatalogProject
 import app.lody.android.runtime.CatalogSession
 import app.lody.android.runtime.CatalogSnapshot
@@ -113,7 +115,7 @@ class FoldableLayoutProbeActivity : ComponentActivity() {
                 CatalogProject("github:LodyAI/lody-ios", "m1", "lody-ios", "LodyAI/lody-ios"),
             ),
             machineIds = listOf("m1"),
-            machineNames = mapOf("m1" to "frank-macbook-pro"),
+            machineNames = mapOf("m1" to "dev-workstation"),
             sessions = listOf(
                 CatalogSession(
                     id = "s1",
@@ -247,10 +249,10 @@ class FoldableLayoutProbeActivity : ComponentActivity() {
 
                 val visibility = resolveAdaptivePaneVisibility(layout, sidebarOpen, drawerOpen, inspectorOpen)
                 val toggleSidebar = {
-                    if (layout.isTall || visibility.bookInspectorSwap || (layout.isWide && inspectorOpen && !layout.supportsThreePanes)) {
-                        drawerOpen = !drawerOpen
-                    } else {
-                        sidebarOpen = !sidebarOpen
+                    when (resolveSidebarToggleAction(layout, visibility, inspectorOpen)) {
+                        SidebarToggleAction.ToggleOverlayDrawer -> drawerOpen = !drawerOpen
+                        SidebarToggleAction.ToggleInlineSidebar -> sidebarOpen = !sidebarOpen
+                        SidebarToggleAction.None -> Unit
                     }
                 }
 
@@ -386,7 +388,7 @@ private fun ProbeConversationPane(
                 onSelectTab = {},
                 onNewTab = {},
                 onChangeTab = { _, _ -> },
-                machine = "frank-macbook-pro",
+                machine = "dev-workstation",
                 machineOnline = true,
                 leadingChrome = leadingChrome,
             )

@@ -56,12 +56,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.lody.android.R
 import app.lody.android.auth.Workspace
@@ -131,7 +133,7 @@ internal fun AdaptiveDetailPlaceholder(
             Box(
                 Modifier
                     .align(Alignment.TopStart)
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start))
                     .padding(horizontal = LodySpacing.sm, vertical = LodySpacing.sm),
             ) {
                 LodyIconButton(
@@ -201,15 +203,22 @@ internal fun AdaptiveRegularShell(
     val colors = LodyTheme.colors
     val startSafeInset = WindowInsets.safeDrawing.only(WindowInsetsSides.Start)
     val endSafeInset = WindowInsets.safeDrawing.only(WindowInsetsSides.End)
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val bookStartHalfWidth = if (layout.isBook) {
+        if (isRtl) (layout.widthDp - layout.hingeLeadingDp - layout.hingeGapDp).coerceAtLeast(0.dp)
+        else layout.hingeLeadingDp
+    } else 0.dp
+    // Keep target non-zero while inline sidebar is shown in Book so flattening Book -> Wide never
+    // starts from 0dp and drops a frame or disposes `chatListSlot`.
     val animatedSidebarWidth by animateDpAsState(
-        targetValue = if (layout.isWide && visibility.showSidebarInline) layout.sidebarWidthDp else 0.dp,
+        targetValue = if (visibility.showSidebarInline) layout.sidebarWidthDp else 0.dp,
         animationSpec = tween(LodyMotion.baseMillis, easing = LodyMotion.standard),
         label = "adaptive-sidebar-width",
     )
     // Guarantee `sidebar()` (which may host `movableContentOf`) is never composed simultaneously in
     // both the inline slot and the overlay drawer during transition frames.
     val inlineSidebarMounted = when (layout.mode) {
-        HomeLayoutMode.Wide -> !visibility.showSidebarOverlay && animatedSidebarWidth > 0.dp
+        HomeLayoutMode.Wide -> !visibility.showSidebarOverlay && (visibility.showSidebarInline || animatedSidebarWidth > 0.dp)
         HomeLayoutMode.Book -> !visibility.bookInspectorSwap && !visibility.showSidebarOverlay
         else -> false
     }
@@ -222,7 +231,7 @@ internal fun AdaptiveRegularShell(
                 Row(Modifier.fillMaxSize()) {
                     Box(
                         Modifier
-                            .width(layout.hingeLeadingDp)
+                            .width(bookStartHalfWidth)
                             .fillMaxHeight()
                             .consumeWindowInsets(endSafeInset),
                     ) {
@@ -244,9 +253,14 @@ internal fun AdaptiveRegularShell(
                 val showingInspector = visibility.showInspectorInline && inspector != null
                 Row(Modifier.fillMaxSize()) {
                     if (inlineSidebarMounted) {
+                        val effectiveWidth = if (visibility.showSidebarInline && animatedSidebarWidth <= 0.dp) {
+                            layout.sidebarWidthDp
+                        } else {
+                            animatedSidebarWidth
+                        }
                         Row(
                             Modifier
-                                .width(animatedSidebarWidth)
+                                .width(effectiveWidth)
                                 .fillMaxHeight()
                                 .clipToBounds()
                                 .consumeWindowInsets(endSafeInset),
@@ -317,7 +331,7 @@ internal fun AdaptiveRegularShell(
             enter = slideInHorizontally(tween(LodyMotion.baseMillis, easing = LodyMotion.standard)) { -it },
             exit = slideOutHorizontally(tween(LodyMotion.baseMillis, easing = LodyMotion.standard)) { -it },
         ) {
-            val drawerWidth = if (layout.isBook) layout.hingeLeadingDp else AdaptiveHomeLayout.OverlayDrawerWidth
+            val drawerWidth = if (layout.isBook) bookStartHalfWidth else AdaptiveHomeLayout.OverlayDrawerWidth
             Row(Modifier.fillMaxHeight()) {
                 Box(
                     Modifier
@@ -331,9 +345,10 @@ internal fun AdaptiveRegularShell(
                 VerticalDivider(thickness = 0.5.dp, color = colors.borderSubtle)
             }
         }
-        // Highest-priority Back handler whenever the overlay drawer covers the detail pane.
-        BackHandler(enabled = visibility.showSidebarOverlay) {
-            onDismissOverlayDrawer()
+        // Register fresh whenever the drawer opens so it outranks BackHandlers inside docked
+        // inspectors or ChatScreen.
+        if (visibility.showSidebarOverlay) {
+            BackHandler { onDismissOverlayDrawer() }
         }
     }
 }
@@ -369,8 +384,8 @@ internal fun AdaptiveSchedulesDetailPane(
     showSidebarToggle: Boolean,
     sidebarVisible: Boolean,
     onToggleSidebar: () -> Unit,
-    newScheduleNonce: Int,
-    onConsumedNewSchedule: () -> Unit,
+    scheduleEditorId: String?,
+    onScheduleEditorIdChange: (String?) -> Unit,
 ) {
     val colors = LodyTheme.colors
     val snackbar = remember { SnackbarHostState() }
@@ -381,29 +396,22 @@ internal fun AdaptiveSchedulesDetailPane(
     var query by rememberSaveable { mutableStateOf("") }
     var showFinished by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
-    var scheduleEditor by rememberSaveable(scope) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(scheduleList, state.sync) {
         scheduleList?.refresh()
     }
-    LaunchedEffect(newScheduleNonce) {
-        if (newScheduleNonce > 0) {
-            scheduleEditor = DETAIL_NEW_SCHEDULE
-            onConsumedNewSchedule()
-        }
-    }
     BackHandler(enabled = searching) { searching = false; query = "" }
 
-    val editing = scheduleEditor
+    val editing = scheduleEditorId
     if (editing != null && scheduleList != null) {
         ScheduleEditorScreen(
             scheduleList,
             editing.takeUnless { it == DETAIL_NEW_SCHEDULE },
             state.snapshot,
             creation,
-            onClose = { scheduleEditor = null },
+            onClose = { onScheduleEditorIdChange(null) },
             onNotice = notice,
-            onOpenSession = { scheduleEditor = null; onOpenSession(it) },
+            onOpenSession = { onScheduleEditorIdChange(null); onOpenSession(it) },
         )
         return
     }
@@ -487,8 +495,8 @@ internal fun AdaptiveSchedulesDetailPane(
                         showFinished,
                         { showFinished = true },
                         padding,
-                        onOpen = { scheduleEditor = it.scheduleId },
-                        onNew = { scheduleEditor = DETAIL_NEW_SCHEDULE },
+                        onOpen = { onScheduleEditorIdChange(it.scheduleId) },
+                        onNew = { onScheduleEditorIdChange(DETAIL_NEW_SCHEDULE) },
                         onOpenSession = onOpenSession,
                         onNotice = notice,
                         snapshot = state.snapshot,
@@ -518,28 +526,23 @@ internal fun AdaptiveSettingsDetailPane(
     showSidebarToggle: Boolean,
     sidebarVisible: Boolean,
     onToggleSidebar: () -> Unit,
+    settingsDestination: SettingsDestination?,
+    onSettingsDestinationChange: (SettingsDestination?) -> Unit,
 ) {
     val colors = LodyTheme.colors
     val snackbar = remember { SnackbarHostState() }
     val notices = rememberCoroutineScope()
     val deferredMessage = stringResource(R.string.settings_deferred)
-    var agentsOpen by rememberSaveable(scope) { mutableStateOf(false) }
-    var preferencesOpen by rememberSaveable { mutableStateOf(false) }
-    var rolesOpen by rememberSaveable(scope) { mutableStateOf(false) }
-    var shortcutsOpen by rememberSaveable(scope) { mutableStateOf(false) }
-    var githubOpen by rememberSaveable(scope) { mutableStateOf(false) }
-    var membersOpen by rememberSaveable(scope) { mutableStateOf(false) }
-    var projectsOpen by rememberSaveable(scope) { mutableStateOf(false) }
 
-    when {
-        preferencesOpen -> PreferencesScreen(accountId = scope?.accountId, onBack = { preferencesOpen = false })
-        shortcutsOpen -> ShortcutsScreen(state, shortcutSettings, scope, settingsCache, onBack = { shortcutsOpen = false })
-        githubOpen -> GitHubSettingsScreen(githubSettings, scope, onBack = { githubOpen = false })
-        membersOpen -> WorkspaceMembersScreen(workspaceMembers, scope, state.workspaces.firstOrNull { it.id == scope?.workspaceId }, onBack = { membersOpen = false })
-        projectsOpen -> ProjectGroupsScreen(state, creation, scope, projectVisibility, settingsCache, onBack = { projectsOpen = false })
-        rolesOpen -> RolesScreen(state, roleSettings, scope, settingsCache, onBack = { rolesOpen = false })
-        agentsOpen -> AgentSettingsScreen(state, agentProviders, scope, onBack = { agentsOpen = false })
-        else -> {
+    when (settingsDestination) {
+        SettingsDestination.Preferences -> PreferencesScreen(accountId = scope?.accountId, onBack = { onSettingsDestinationChange(null) })
+        SettingsDestination.Shortcuts -> ShortcutsScreen(state, shortcutSettings, scope, settingsCache, onBack = { onSettingsDestinationChange(null) })
+        SettingsDestination.GitHub -> GitHubSettingsScreen(githubSettings, scope, onBack = { onSettingsDestinationChange(null) })
+        SettingsDestination.Members -> WorkspaceMembersScreen(workspaceMembers, scope, state.workspaces.firstOrNull { it.id == scope?.workspaceId }, onBack = { onSettingsDestinationChange(null) })
+        SettingsDestination.Projects -> ProjectGroupsScreen(state, creation, scope, projectVisibility, settingsCache, onBack = { onSettingsDestinationChange(null) })
+        SettingsDestination.Roles -> RolesScreen(state, roleSettings, scope, settingsCache, onBack = { onSettingsDestinationChange(null) })
+        SettingsDestination.Agents -> AgentSettingsScreen(state, agentProviders, scope, onBack = { onSettingsDestinationChange(null) })
+        null -> {
             Scaffold(
                 containerColor = colors.bgBase,
                 contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
@@ -571,13 +574,13 @@ internal fun AdaptiveSettingsDetailPane(
                     padding = padding,
                     onSelectWorkspace = onSelectWorkspace,
                     onSignOut = onSignOut,
-                    onAgents = { agentsOpen = true },
-                    onPreferences = { preferencesOpen = true },
-                    onRoles = { rolesOpen = true },
-                    onShortcuts = { shortcutsOpen = true },
-                    onGitHub = { githubOpen = true },
-                    onProjects = { projectsOpen = true },
-                    onMembers = { membersOpen = true },
+                    onAgents = { onSettingsDestinationChange(SettingsDestination.Agents) },
+                    onPreferences = { onSettingsDestinationChange(SettingsDestination.Preferences) },
+                    onRoles = { onSettingsDestinationChange(SettingsDestination.Roles) },
+                    onShortcuts = { onSettingsDestinationChange(SettingsDestination.Shortcuts) },
+                    onGitHub = { onSettingsDestinationChange(SettingsDestination.GitHub) },
+                    onProjects = { onSettingsDestinationChange(SettingsDestination.Projects) },
+                    onMembers = { onSettingsDestinationChange(SettingsDestination.Members) },
                     onDeferred = { notices.launch { snackbar.showSnackbar(deferredMessage) } },
                 )
             }

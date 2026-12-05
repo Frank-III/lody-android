@@ -963,8 +963,8 @@ private fun WorkspaceSheetHeader(
     title: String,
     refreshEnabled: Boolean,
     onRefresh: () -> Unit,
-    onClose: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onClose: (() -> Unit)? = null,
 ) {
     val colors = LodyTheme.colors
     val type = LodyTheme.typography

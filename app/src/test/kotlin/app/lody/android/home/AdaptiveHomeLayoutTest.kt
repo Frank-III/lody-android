@@ -218,10 +218,79 @@ class AdaptiveHomeLayoutTest {
 
         assertFalse(resolveAdaptiveHomeLayout(1119.dp, 800.dp).supportsThreePanes)
         assertTrue(resolveAdaptiveHomeLayout(1120.dp, 800.dp).supportsThreePanes)
+
+        // Landscape 600..679dp is Wide (sidebar + detail) but below the 720dp inspector dock threshold
+        val narrowLandscape = resolveAdaptiveHomeLayout(640.dp, 500.dp)
+        assertEquals(HomeLayoutMode.Wide, narrowLandscape.mode)
+        assertTrue(narrowLandscape.showsSideBySide)
+        assertFalse(narrowLandscape.canDockInspector)
     }
 
     @Test
-    fun chatInspectorHostLifecycleAndStaleKeyDetach() {
+    fun hingeEdgeCasesAndWideCollapsedSidebar() {
+        // Non-separating horizontal hinge must not trigger Tabletop
+        val flatHorizontal = HingeFeature(
+            orientation = HingeOrientation.Horizontal,
+            isSeparating = false,
+            isHalfOpened = false,
+            occludesContent = false,
+            leftDp = 0.dp,
+            topDp = 380.dp,
+            rightDp = 760.dp,
+            bottomDp = 380.dp,
+        )
+        assertEquals(HomeLayoutMode.Wide, resolveAdaptiveHomeLayout(760.dp, 760.dp, flatHorizontal).mode)
+
+        // Horizontal hinge with a pane < 200dp must not trigger cramped Tabletop
+        val crampedTabletop = HingeFeature(
+            orientation = HingeOrientation.Horizontal,
+            isSeparating = true,
+            isHalfOpened = true,
+            occludesContent = false,
+            leftDp = 0.dp,
+            topDp = 180.dp,
+            rightDp = 840.dp,
+            bottomDp = 196.dp,
+        )
+        assertEquals(HomeLayoutMode.Wide, resolveAdaptiveHomeLayout(840.dp, 680.dp, crampedTabletop).mode)
+
+        // Vertical separating hinge with compact height (< 480dp) stays Compact
+        val shortBook = HingeFeature(
+            orientation = HingeOrientation.Vertical,
+            isSeparating = true,
+            isHalfOpened = true,
+            occludesContent = false,
+            leftDp = 400.dp,
+            topDp = 0.dp,
+            rightDp = 416.dp,
+            bottomDp = 440.dp,
+        )
+        assertEquals(HomeLayoutMode.Compact, resolveAdaptiveHomeLayout(816.dp, 440.dp, shortBook).mode)
+
+        // Out-of-bounds hinge (negative trailing half) falls back cleanly instead of Book
+        val outOfBoundsHinge = HingeFeature(
+            orientation = HingeOrientation.Vertical,
+            isSeparating = true,
+            isHalfOpened = true,
+            occludesContent = false,
+            leftDp = 700.dp,
+            topDp = 0.dp,
+            rightDp = 900.dp,
+            bottomDp = 760.dp,
+        )
+        assertEquals(HomeLayoutMode.Wide, resolveAdaptiveHomeLayout(840.dp, 760.dp, outOfBoundsHinge).mode)
+
+        // Wide with sidebar explicitly collapsed by user
+        val wide = resolveAdaptiveHomeLayout(1280.dp, 800.dp)
+        val collapsed = resolveAdaptivePaneVisibility(wide, sidebarUserOpen = false, overlayDrawerOpen = false, inspectorOpen = false)
+        assertFalse(collapsed.showSidebarInline)
+        assertFalse(collapsed.showSidebarOverlay)
+        assertTrue(collapsed.showSidebarToggle)
+        assertFalse(collapsed.sidebarCurrentlyVisible)
+    }
+
+    @Test
+    fun chatInspectorHostReplacesPreviousPanelAndHandlesStaleKeyDetach() {
         val host = ChatInspectorHost()
         assertFalse(host.isOpen)
         assertNull(host.content)
@@ -232,8 +301,11 @@ class AdaptiveHomeLayoutTest {
         assertTrue(host.isOpen)
         assertNotNull(host.content)
 
-        // Replacing with a new panel and then detaching the old key must not clear the new panel.
+        // Replacing with a different panel immediately dismisses the old panel so its flag never sticks,
+        // and detaching the old key afterward must not clear the newly attached panel.
         host.attach("files:s1", panel = {}, onDismiss = { dismissedB++ })
+        assertEquals(1, dismissedA)
+        assertEquals(0, dismissedB)
         host.detach("diff:s1")
         assertTrue(host.isOpen)
 
@@ -241,7 +313,70 @@ class AdaptiveHomeLayoutTest {
         host.close()
         assertFalse(host.isOpen)
         assertNull(host.content)
-        assertEquals(0, dismissedA)
+        assertEquals(1, dismissedA)
         assertEquals(1, dismissedB)
+    }
+
+    @Test
+    fun compactRouteAndVisibleConversationRespectCreateAndNonChatTabs() {
+        // Creating a chat wins over a kept background selectedId when folding to Compact.
+        assertEquals("create", resolveCompactRoute(selectedId = "s1", creating = true, homeTab = HomeTab.Chats))
+        assertNull(visibleConversationId(selectedId = "s1", creating = true, homeTab = HomeTab.Chats))
+
+        // Viewing Today / Schedules / Settings stays on Home when folding and never marks selectedId read.
+        assertEquals("home", resolveCompactRoute(selectedId = "s1", creating = false, homeTab = HomeTab.Today))
+        assertEquals("home", resolveCompactRoute(selectedId = "s1", creating = false, homeTab = HomeTab.Schedules))
+        assertEquals("home", resolveCompactRoute(selectedId = "s1", creating = false, homeTab = HomeTab.Settings))
+        assertNull(visibleConversationId(selectedId = "s1", creating = false, homeTab = HomeTab.Today))
+        assertNull(visibleConversationId(selectedId = "s1", creating = false, homeTab = HomeTab.Schedules))
+        assertNull(visibleConversationId(selectedId = "s1", creating = false, homeTab = HomeTab.Settings))
+
+        // Active chat on Chats tab routes to the chat and counts as visible for read receipts.
+        assertEquals("s1", resolveCompactRoute(selectedId = "s1", creating = false, homeTab = HomeTab.Chats))
+        assertEquals("s1", visibleConversationId(selectedId = "s1", creating = false, homeTab = HomeTab.Chats))
+        assertEquals("home", resolveCompactRoute(selectedId = null, creating = false, homeTab = HomeTab.Chats))
+        assertNull(visibleConversationId(selectedId = null, creating = false, homeTab = HomeTab.Chats))
+    }
+
+    @Test
+    fun sidebarToggleActionMatchesPostureAndInspectorState() {
+        val compact = resolveAdaptiveHomeLayout(412.dp, 915.dp)
+        assertEquals(
+            SidebarToggleAction.None,
+            resolveSidebarToggleAction(compact, resolveAdaptivePaneVisibility(compact, true, false, false), false),
+        )
+
+        val tall = resolveAdaptiveHomeLayout(640.dp, 960.dp)
+        assertEquals(
+            SidebarToggleAction.ToggleOverlayDrawer,
+            resolveSidebarToggleAction(tall, resolveAdaptivePaneVisibility(tall, true, false, false), false),
+        )
+
+        val foldableWide = resolveAdaptiveHomeLayout(760.dp, 790.dp)
+        assertEquals(
+            SidebarToggleAction.ToggleInlineSidebar,
+            resolveSidebarToggleAction(foldableWide, resolveAdaptivePaneVisibility(foldableWide, true, false, false), false),
+        )
+        assertEquals(
+            SidebarToggleAction.ToggleOverlayDrawer,
+            resolveSidebarToggleAction(foldableWide, resolveAdaptivePaneVisibility(foldableWide, true, false, true), true),
+        )
+
+        val tabletWide = resolveAdaptiveHomeLayout(1280.dp, 800.dp)
+        assertEquals(
+            SidebarToggleAction.ToggleInlineSidebar,
+            resolveSidebarToggleAction(tabletWide, resolveAdaptivePaneVisibility(tabletWide, true, false, true), true),
+        )
+
+        val bookHinge = HingeFeature(HingeOrientation.Vertical, true, true, false, 410.dp, 0.dp, 430.dp, 760.dp)
+        val book = resolveAdaptiveHomeLayout(840.dp, 760.dp, bookHinge)
+        assertEquals(
+            SidebarToggleAction.None,
+            resolveSidebarToggleAction(book, resolveAdaptivePaneVisibility(book, true, false, false), false),
+        )
+        assertEquals(
+            SidebarToggleAction.ToggleOverlayDrawer,
+            resolveSidebarToggleAction(book, resolveAdaptivePaneVisibility(book, true, false, true), true),
+        )
     }
 }
