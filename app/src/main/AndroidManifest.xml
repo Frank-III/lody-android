@@ -49,6 +49,7 @@
             android:name="app.lody.android.home.HomeActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density"
             android:theme="@style/Theme.Lody"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
