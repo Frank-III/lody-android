@@ -172,6 +172,104 @@ fun resolveAdaptiveHomeLayout(
     )
 }
 
+/** Which Home columns are visible for a regular window (see [resolveAdaptivePaneVisibility]). */
+data class AdaptivePaneVisibility(
+    val showSidebarInline: Boolean,
+    /** The Chats list as a drawer over the detail pane (`Tall`). */
+    val showSidebarOverlay: Boolean,
+    /** Whether detail headers offer the sidebar toggle (`LodyIcons.PanelLeft`). */
+    val showSidebarToggle: Boolean,
+    /** Whether the list is on screen; drives the toggle's TalkBack label. */
+    val sidebarCurrentlyVisible: Boolean,
+)
+
+/**
+ * Resolves which Home columns are visible for [layout] given the user's inline sidebar preference
+ * (`Wide`) and the transient drawer state (`Tall`). `Book` always pins the list to the leading half.
+ */
+fun resolveAdaptivePaneVisibility(
+    layout: AdaptiveHomeLayout,
+    sidebarUserOpen: Boolean,
+    overlayDrawerOpen: Boolean,
+): AdaptivePaneVisibility = when (layout.mode) {
+    HomeLayoutMode.Compact, HomeLayoutMode.Tabletop -> AdaptivePaneVisibility(
+        showSidebarInline = false,
+        showSidebarOverlay = false,
+        showSidebarToggle = false,
+        sidebarCurrentlyVisible = false,
+    )
+    HomeLayoutMode.Tall -> AdaptivePaneVisibility(
+        showSidebarInline = false,
+        showSidebarOverlay = overlayDrawerOpen,
+        showSidebarToggle = true,
+        sidebarCurrentlyVisible = overlayDrawerOpen,
+    )
+    HomeLayoutMode.Book -> AdaptivePaneVisibility(
+        showSidebarInline = true,
+        showSidebarOverlay = false,
+        showSidebarToggle = false,
+        sidebarCurrentlyVisible = true,
+    )
+    HomeLayoutMode.Wide -> AdaptivePaneVisibility(
+        showSidebarInline = sidebarUserOpen,
+        showSidebarOverlay = false,
+        showSidebarToggle = true,
+        sidebarCurrentlyVisible = sidebarUserOpen,
+    )
+}
+
+/** Settings sub-pages, lifted to [HomeActivity] so fold/unfold keeps the open Settings page. */
+enum class SettingsDestination {
+    Agents,
+    Preferences,
+    Roles,
+    Shortcuts,
+    GitHub,
+    Members,
+    Projects,
+}
+
+/** What the `PanelLeft` toggle controls for the current layout. */
+enum class SidebarToggleAction {
+    ToggleOverlayDrawer,
+    ToggleInlineSidebar,
+    None,
+}
+
+fun resolveSidebarToggleAction(layout: AdaptiveHomeLayout): SidebarToggleAction = when (layout.mode) {
+    HomeLayoutMode.Tall -> SidebarToggleAction.ToggleOverlayDrawer
+    HomeLayoutMode.Wide -> SidebarToggleAction.ToggleInlineSidebar
+    HomeLayoutMode.Compact, HomeLayoutMode.Book, HomeLayoutMode.Tabletop -> SidebarToggleAction.None
+}
+
+/**
+ * Compact / Tabletop navigation destination. Folding from a regular window keeps an open New chat
+ * or a non-Chats tab instead of dropping back into the selection kept behind it.
+ */
+fun resolveCompactRoute(
+    selectedId: String?,
+    creating: Boolean,
+    homeTab: HomeTab,
+): String = when {
+    creating -> COMPACT_ROUTE_CREATE
+    homeTab != HomeTab.Chats -> COMPACT_ROUTE_HOME
+    selectedId != null -> selectedId
+    else -> COMPACT_ROUTE_HOME
+}
+
+internal const val COMPACT_ROUTE_HOME = "home"
+internal const val COMPACT_ROUTE_CREATE = "create"
+
+/**
+ * The conversation actually on screen, for read receipts and Tab browsing: a selection kept behind
+ * Today, Schedules, Settings or New chat in a regular window is never marked read.
+ */
+fun visibleConversationId(
+    selectedId: String?,
+    creating: Boolean,
+    homeTab: HomeTab,
+): String? = selectedId?.takeIf { !creating && homeTab == HomeTab.Chats }
+
 internal fun FoldingFeature.toHingeFeature(density: Density): HingeFeature = with(density) {
     HingeFeature(
         orientation = if (orientation == FoldingFeature.Orientation.VERTICAL) {

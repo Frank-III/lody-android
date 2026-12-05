@@ -249,7 +249,7 @@ enum class HomeTab(@StringRes val label: Int) {
 }
 
 /** The schedule editor's route for a new schedule (never a schedule id: ids are `[A-Za-z0-9_-]`). */
-private const val NEW_SCHEDULE = "+"
+internal const val NEW_SCHEDULE = "+"
 
 private val BarHeight = LodySize.controlLg + LodySpacing.sm
 
@@ -303,6 +303,21 @@ fun ChatListScreen(
     /** External deep-link or toast jump targeting Today. */
     externalTodayTarget: app.lody.android.today.TodayExternalTarget? = null,
     onConsumedExternalTodayTarget: () -> Unit = {},
+    /** Lifted active destination tab when hosted in an adaptive multi-pane shell. */
+    selectedTab: HomeTab? = null,
+    onSelectTab: ((HomeTab) -> Unit)? = null,
+    /** Open conversation highlighted in the list when shown side-by-side (never set on Compact). */
+    selectedSessionId: String? = null,
+    /** Regular split sidebar mode (iOS `InboxPadBar` parity): column stays on Chats while Today/Schedules/Settings render in the detail pane. */
+    sidebarMode: Boolean = false,
+    /** Triggered by the sidebar bottom bar's "+" action when Schedules is open in the detail pane. */
+    onNewSchedule: (() -> Unit)? = null,
+    /** Lifted Settings sub-route shared with [AdaptiveSettingsDetailPane] across fold/unfold. */
+    settingsDestination: SettingsDestination? = null,
+    onSettingsDestinationChange: ((SettingsDestination?) -> Unit)? = null,
+    /** Lifted Schedule editor id (`"+"` for new) shared with [AdaptiveSchedulesDetailPane] across fold/unfold. */
+    scheduleEditorId: String? = null,
+    onScheduleEditorIdChange: ((String?) -> Unit)? = null,
 ) {
     val colors = LodyTheme.colors
     val chatsListState = rememberLazyListState()
@@ -332,7 +347,13 @@ fun ChatListScreen(
             barCollapsed = barScroll.collapsed
         }
     }
-    var tab by rememberSaveable { mutableStateOf(HomeTab.Chats) }
+    var localTab by rememberSaveable { mutableStateOf(HomeTab.Chats) }
+    val activeTab = selectedTab ?: localTab
+    val setTab: (HomeTab) -> Unit = { next ->
+        if (onSelectTab != null) onSelectTab(next) else localTab = next
+    }
+    // In regular split sidebar mode the column always lists Chats; Today/Schedules/Settings open in the detail pane.
+    val tab = if (sidebarMode) HomeTab.Chats else activeTab
     var hideBottomBarForToday by remember { mutableStateOf(false) }
     var pendingTodayTarget by remember { mutableStateOf<app.lody.android.today.TodayExternalTarget?>(null) }
     LaunchedEffect(tab) {
@@ -345,27 +366,28 @@ fun ChatListScreen(
     val notice = { text: String -> notices.launch { snackbar.showSnackbar(text) }; Unit }
     // Schedules: the list for this workspace and the open editor (a schedule id or [NEW_SCHEDULE]).
     val scheduleList = app.lody.android.schedules.rememberSchedulesState(schedules, scope)
-    var agentsOpen by rememberSaveable(scope) { mutableStateOf(false) }
-    var preferencesOpen by rememberSaveable { mutableStateOf(false) }
-    var rolesOpen by rememberSaveable(scope) { mutableStateOf(false) }
-    var shortcutsOpen by rememberSaveable(scope) { mutableStateOf(false) }
-    var githubOpen by rememberSaveable(scope) { mutableStateOf(false) }
-    var membersOpen by rememberSaveable(scope) { mutableStateOf(false) }
-    var projectsOpen by rememberSaveable(scope) { mutableStateOf(false) }
+    var localSettingsDestination by rememberSaveable(scope) { mutableStateOf<SettingsDestination?>(null) }
+    val activeSettingsDestination = if (onSettingsDestinationChange != null) settingsDestination else localSettingsDestination
+    val setSettingsDestination: (SettingsDestination?) -> Unit = { next ->
+        if (onSettingsDestinationChange != null) onSettingsDestinationChange(next) else localSettingsDestination = next
+    }
     val deferredMessage = stringResource(R.string.settings_deferred)
     // The screen owns the pill's shown state so the workspace capsule can collapse with it.
     val syncShown = rememberHomeSyncShown(state.sync)
-    var scheduleEditor by rememberSaveable(scope) { mutableStateOf<String?>(null) }
+    var localScheduleEditor by rememberSaveable(scope) { mutableStateOf<String?>(null) }
+    val activeScheduleEditor = if (onScheduleEditorIdChange != null) scheduleEditorId else localScheduleEditor
+    val setScheduleEditor: (String?) -> Unit = { next ->
+        if (onScheduleEditorIdChange != null) onScheduleEditorIdChange(next) else localScheduleEditor = next
+    }
     LaunchedEffect(tab, scheduleList, state.sync) {
         if (tab == HomeTab.Schedules) scheduleList?.refresh()
     }
     LaunchedEffect(externalTodayTarget) {
         if (externalTodayTarget != null) {
             searching = false; query = ""
-            preferencesOpen = false; shortcutsOpen = false; githubOpen = false
-            projectsOpen = false; rolesOpen = false; agentsOpen = false
-            scheduleEditor = null
-            tab = HomeTab.Today
+            setSettingsDestination(null)
+            setScheduleEditor(null)
+            setTab(HomeTab.Today)
         }
     }
     val closeSearch = { searching = false; query = "" }
@@ -524,44 +546,49 @@ fun ChatListScreen(
 
     BackHandler(enabled = searching) { closeSearch() }
 
-    if (preferencesOpen) {
-        PreferencesScreen(accountId = scope?.accountId, onBack = { preferencesOpen = false })
-        return
-    }
-    if (shortcutsOpen) {
-        ShortcutsScreen(state, shortcutSettings, scope, settingsCache, onBack = { shortcutsOpen = false })
-        return
-    }
-    if (githubOpen) {
-        GitHubSettingsScreen(githubSettings, scope, onBack = { githubOpen = false })
-        return
-    }
-    if (membersOpen) {
-        WorkspaceMembersScreen(workspaceMembers, scope, state.workspaces.firstOrNull { it.id == scope?.workspaceId }, onBack = { membersOpen = false })
-        return
-    }
-    if (projectsOpen) {
-        ProjectGroupsScreen(state, creation, scope, projectVisibility, settingsCache, onBack = { projectsOpen = false })
-        return
-    }
-    if (rolesOpen) {
-        RolesScreen(state, roleSettings, scope, settingsCache, onBack = { rolesOpen = false })
-        return
-    }
-    if (agentsOpen) {
-        AgentSettingsScreen(state, agentProviders, scope, onBack = { agentsOpen = false })
-        return
-    }
+    if (!sidebarMode) {
+        when (activeSettingsDestination) {
+            SettingsDestination.Preferences -> {
+                PreferencesScreen(accountId = scope?.accountId, onBack = { setSettingsDestination(null) })
+                return
+            }
+            SettingsDestination.Shortcuts -> {
+                ShortcutsScreen(state, shortcutSettings, scope, settingsCache, onBack = { setSettingsDestination(null) })
+                return
+            }
+            SettingsDestination.GitHub -> {
+                GitHubSettingsScreen(githubSettings, scope, onBack = { setSettingsDestination(null) })
+                return
+            }
+            SettingsDestination.Members -> {
+                WorkspaceMembersScreen(workspaceMembers, scope, state.workspaces.firstOrNull { it.id == scope?.workspaceId }, onBack = { setSettingsDestination(null) })
+                return
+            }
+            SettingsDestination.Projects -> {
+                ProjectGroupsScreen(state, creation, scope, projectVisibility, settingsCache, onBack = { setSettingsDestination(null) })
+                return
+            }
+            SettingsDestination.Roles -> {
+                RolesScreen(state, roleSettings, scope, settingsCache, onBack = { setSettingsDestination(null) })
+                return
+            }
+            SettingsDestination.Agents -> {
+                AgentSettingsScreen(state, agentProviders, scope, onBack = { setSettingsDestination(null) })
+                return
+            }
+            null -> Unit
+        }
 
-    val editing = scheduleEditor
-    if (editing != null && scheduleList != null) {
-        // Full screen over Home, like a new chat; the list keeps its state underneath.
-        app.lody.android.schedules.ScheduleEditorScreen(
-            scheduleList, editing.takeUnless { it == NEW_SCHEDULE }, state.snapshot, creation,
-            onClose = { scheduleEditor = null }, onNotice = notice,
-            onOpenSession = { scheduleEditor = null; onOpenSession(it) },
-        )
-        return
+        val editing = activeScheduleEditor
+        if (editing != null && scheduleList != null) {
+            // Full screen over Home, like a new chat; the list keeps its state underneath.
+            app.lody.android.schedules.ScheduleEditorScreen(
+                scheduleList, editing.takeUnless { it == NEW_SCHEDULE }, state.snapshot, creation,
+                onClose = { setScheduleEditor(null) }, onNotice = notice,
+                onOpenSession = { setScheduleEditor(null); onOpenSession(it) },
+            )
+            return
+        }
     }
 
     val archivedPage = archived && tab == HomeTab.Chats
@@ -588,7 +615,7 @@ fun ChatListScreen(
                             ownerUserId = scope?.accountId,
                             anchorDate = app.lody.android.today.TodayDateHelper.localToday(),
                         )
-                        tab = HomeTab.Today
+                        setTab(HomeTab.Today)
                     }
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw cancelled
@@ -655,19 +682,27 @@ fun ChatListScreen(
         },
         bottomBar = {
             if (!searching && !(tab == HomeTab.Today && hideBottomBarForToday)) {
-                val adds = tab == HomeTab.Schedules && scheduleList != null
+                val adds = activeTab == HomeTab.Schedules && (if (sidebarMode) onNewSchedule != null else scheduleList != null)
                 HomeBottomBar(
-                    selected = tab,
-                    collapsed = tab == HomeTab.Chats && barCollapsed,
+                    selected = activeTab,
+                    collapsed = !sidebarMode && tab == HomeTab.Chats && barCollapsed,
                     onSelect = { next ->
                         // The compact bar shows only the selected tab; tapping it restores the full bar.
-                        if (next == tab && barCollapsed) {
+                        if (!sidebarMode && next == activeTab && barCollapsed) {
                             barScroll.expand()
                             barCollapsed = false
-                        } else tab = next
+                        } else setTab(next)
                     },
                     adds = adds,
-                    onCreate = { if (state.workspaces.firstOrNull { it.id == state.workspaceId }?.contentMode != app.lody.android.auth.WorkspaceContentMode.PLAINTEXT) notice(state.placeholder) else if (adds) scheduleEditor = NEW_SCHEDULE else onNewChat() },
+                    onCreate = {
+                        if (state.workspaces.firstOrNull { it.id == state.workspaceId }?.contentMode != app.lody.android.auth.WorkspaceContentMode.PLAINTEXT) {
+                            notice(state.placeholder)
+                        } else if (adds) {
+                            if (sidebarMode && onNewSchedule != null) onNewSchedule() else setScheduleEditor(NEW_SCHEDULE)
+                        } else {
+                            onNewChat()
+                        }
+                    },
                 )
             }
         },
@@ -715,8 +750,8 @@ fun ChatListScreen(
             tab == HomeTab.Schedules -> Box(Modifier.fillMaxSize().lodyBackdropSource(backdrop)) {
                 app.lody.android.schedules.SchedulesList(
                     scheduleList, if (searching) query else "", showFinished, { showFinished = true }, padding,
-                    onOpen = { scheduleEditor = it.scheduleId },
-                    onNew = { scheduleEditor = NEW_SCHEDULE },
+                    onOpen = { setScheduleEditor(it.scheduleId) },
+                    onNew = { setScheduleEditor(NEW_SCHEDULE) },
                     onOpenSession = onOpenSession,
                     onNotice = notice,
                     snapshot = state.snapshot,
@@ -735,6 +770,7 @@ fun ChatListScreen(
                 onAddToToday = addToTodayAction.takeIf { !(archived && tab == HomeTab.Chats) },
                 archivedList = archived && tab == HomeTab.Chats,
                 owners = state.members.takeIf { it.isNotEmpty() },
+                selectedSessionId = selectedSessionId,
             )
             // A project header already names the project, so rows drop it from their detail line.
             tab == HomeTab.Chats -> HomeList(
@@ -755,9 +791,20 @@ fun ChatListScreen(
                 onAddToToday = addToTodayAction.takeIf { !archived },
                 archivedList = archived,
                 status = statusControls.takeIf { !archived },
+                selectedSessionId = selectedSessionId,
             )
             else -> Box(Modifier.fillMaxSize().lodyBackdropSource(backdrop)) {
-                SettingsHome(state, padding, onSelectWorkspace, onSignOut, onAgents = { agentsOpen = true }, onPreferences = { preferencesOpen = true }, onRoles = { rolesOpen = true }, onShortcuts = { shortcutsOpen = true }, onGitHub = { githubOpen = true }, onProjects = { projectsOpen = true }, onMembers = { membersOpen = true }, onDeferred = { notice(deferredMessage) })
+                SettingsHome(
+                    state, padding, onSelectWorkspace, onSignOut,
+                    onAgents = { setSettingsDestination(SettingsDestination.Agents) },
+                    onPreferences = { setSettingsDestination(SettingsDestination.Preferences) },
+                    onRoles = { setSettingsDestination(SettingsDestination.Roles) },
+                    onShortcuts = { setSettingsDestination(SettingsDestination.Shortcuts) },
+                    onGitHub = { setSettingsDestination(SettingsDestination.GitHub) },
+                    onProjects = { setSettingsDestination(SettingsDestination.Projects) },
+                    onMembers = { setSettingsDestination(SettingsDestination.Members) },
+                    onDeferred = { notice(deferredMessage) },
+                )
             }
         }
     }
@@ -983,7 +1030,7 @@ internal fun ViewMenu(
 
 /** The Schedules view menu: one Show finished check row; off hides schedules that will not run again. */
 @Composable
-private fun ScheduleViewMenu(
+internal fun ScheduleViewMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
     showFinished: Boolean,
@@ -1143,7 +1190,7 @@ private val HomeGrouping.icon: ImageVector
 
 /** The search field takes the whole bar, so the workspace capsule steps aside while searching. */
 @Composable
-private fun SearchTopBar(query: String, onQueryChange: (String) -> Unit, onClose: () -> Unit) {
+internal fun SearchTopBar(query: String, onQueryChange: (String) -> Unit, onClose: () -> Unit) {
     val colors = LodyTheme.colors
     val type = LodyTheme.typography
     val placeholder = stringResource(R.string.home_search_placeholder)
@@ -1490,6 +1537,7 @@ internal fun HomeList(
     onAddToToday: ((ChatItem) -> Unit)? = null,
     archivedList: Boolean = false,
     status: StatusListControls? = null,
+    selectedSessionId: String? = null,
     onOpenChat: (ChatItem) -> Unit,
 ) {
     if (sections.isEmpty()) {
@@ -1646,7 +1694,7 @@ internal fun HomeList(
                                         menuFor = if (open) root.id else null
                                     },
                                     openSwipeId, { openSwipeId = it },
-                                    press, dragging, onOpenChat,
+                                    press, dragging, selectedSessionId, onOpenChat,
                                 )
                             }
                             if (reorder) {
@@ -1797,6 +1845,7 @@ private fun FamilyRows(
     onOpenSwipe: (String?) -> Unit,
     press: (() -> Modifier)?,
     dragging: Boolean,
+    selectedSessionId: String? = null,
     onOpenChat: (ChatItem) -> Unit,
 ) {
     val rowDetails = { chat: ChatItem ->
@@ -1835,6 +1884,7 @@ private fun FamilyRows(
                 press = press,
                 actions = semantics,
                 treeLine = !swiped,
+                selected = selectedSessionId == root.id,
                 menu = { close -> RowMenu(section, root, rootActions, sections, status, archivedList, close) },
             ) { onOpenChat(root) }
         }
@@ -1863,6 +1913,7 @@ private fun FamilyRows(
                             } else null,
                             actions = kidSemantics,
                             treeLine = !swiped,
+                            selected = selectedSessionId == kid.id,
                             menu = { close -> RowMenu(section, kid, kidActions, sections, status, archivedList, close) },
                         ) { onOpenChat(kid) }
                     }
@@ -2514,6 +2565,8 @@ private fun ChatRow(
     actions: List<CustomAccessibilityAction> = emptyList(),
     /** False while the row is swiped aside, so its tree rail does not travel with the content. */
     treeLine: Boolean = true,
+    /** Highlighted in multi-pane mode when this row is currently open beside the list. */
+    selected: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -2551,12 +2604,21 @@ private fun ChatRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(
+                        if (selected) {
+                            Modifier
+                                .padding(horizontal = LodySpacing.xs)
+                                .clip(RoundedCornerShape(LodyRadius.lg))
+                                .background(colors.fillSelected)
+                                .semantics { this.selected = true }
+                        } else Modifier,
+                    )
                     // Child rows sit on the 40 dp control height, as on iOS (`LodySize.controlMd`).
                     .heightIn(min = if (nested) LodySize.controlMd else LodySize.listRow)
                     .then(press?.let { handle -> Modifier.clickable(onClick = onClick).then(handle()) }
                         ?: Modifier.combinedClickable(onClick = onClick, onLongClick = onMenu?.let { { it(true) } }))
                     .then(if (actions.isNotEmpty()) Modifier.semantics { customActions = actions } else Modifier)
-                    .padding(horizontal = LodyLayout.screenPaddingX)
+                    .padding(horizontal = if (selected) LodyLayout.screenPaddingX - LodySpacing.xs else LodyLayout.screenPaddingX)
                     .padding(vertical = if (twoLine) LodySpacing.sm else 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

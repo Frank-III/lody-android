@@ -1563,4 +1563,8 @@
     <string name="session_rename_ai_failed">Не удалось сгенерировать название</string>
     <string name="session_rename_ai_timeout">Превышено время ожидания генерации названия</string>
     <string name="session_rename_ai_unavailable">Генерация названия с ИИ недоступна для этого диалога</string>
+    <string name="adaptive_sidebar_show">Показать боковую панель</string>
+    <string name="adaptive_sidebar_hide">Скрыть боковую панель</string>
+    <string name="adaptive_detail_title">Выберите сессию</string>
+    <string name="adaptive_detail_message">Выберите сессию на панели, чтобы открыть её здесь.</string>
 </resources>

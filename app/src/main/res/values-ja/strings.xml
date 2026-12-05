@@ -1461,4 +1461,8 @@
     <string name="session_rename_ai_failed">タイトルの生成に失敗しました</string>
     <string name="session_rename_ai_timeout">タイトルの生成がタイムアウトしました</string>
     <string name="session_rename_ai_unavailable">この会話では AI タイトル生成を利用できません</string>
+    <string name="adaptive_sidebar_show">サイドバーを表示</string>
+    <string name="adaptive_sidebar_hide">サイドバーを非表示</string>
+    <string name="adaptive_detail_title">セッションを選択</string>
+    <string name="adaptive_detail_message">パネルからセッションを選択すると、ここに表示されます。</string>
 </resources>

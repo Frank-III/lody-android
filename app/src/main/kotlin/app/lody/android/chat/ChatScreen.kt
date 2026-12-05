@@ -218,8 +218,12 @@ fun ChatScreen(repository: ChatRepository, scope: RuntimeScope, id: String, cont
     onOpenToday: (() -> Unit)? = null,
     /** Routes in-app `https://lody.ai/<ws>/sessions/<id>` and `lody://session/...` links natively. */
     onOpenSessionLink: ((app.lody.android.home.SessionAppLink) -> Unit)? = null,
+    /** The header's leading control: Back (Compact), the sidebar toggle (Wide / Tall) or none (Book). */
+    leadingChrome: ChatLeadingChrome = ChatLeadingChrome.Back(onBack),
+    /** False when the adaptive Home shell owns system Back for this pane. */
+    handleBack: Boolean = true,
 ) {
-    BackHandler(onBack = onBack)
+    BackHandler(enabled = handleBack, onBack = onBack)
     var retry by remember(id, scope) { mutableIntStateOf(0) }
     var status by remember(id, scope) { mutableStateOf("syncing") }
     var liveStatus by remember(id, scope) { mutableStateOf<app.lody.android.runtime.LiveSessionStatus?>(null) }
@@ -2654,7 +2658,8 @@ fun ChatScreen(repository: ChatRepository, scope: RuntimeScope, id: String, cont
                 onShareImage = if (!isDraftTab && context.session?.archived != true && context.session?.isTabClosed != true && !creationUnconfirmed && isPlaintextWorkspace && !selectingForShare) startShareImage else null,
                 shareBusy = shareLoading,
                 onAddToToday = triggerAddToToday,
-                actions = moreActions)
+                actions = moreActions,
+                leadingChrome = leadingChrome)
             if (creationNotice != null) {
                 Text(creationNotice,
                     modifier = Modifier.align(Alignment.TopCenter).padding(top = top).padding(horizontal = TranscriptMargin),
@@ -2930,7 +2935,7 @@ private const val MoreMenuKeyboardWaitMillis = 800L
 
 /** Floating header: title over the tappable machine subtitle, with conditional Tabs and More. */
 @Composable
-internal fun BoxScope.ChatHeader(title: String, tabs: List<CatalogSession>, closedTabs: List<CatalogSession>, currentId: String, creating: Boolean, busy: String?, onBack: () -> Unit, onSelectTab: (String) -> Unit, onNewTab: () -> Unit, onChangeTab: (String, Boolean) -> Unit, machine: String = "", machineOnline: Boolean? = null, loadMachine: suspend () -> MachinePanelData = { MachinePanelData() }, onBrowseFiles: (() -> Unit)? = null, previews: PreviewMenu? = null, status: StatusMenu? = null, onShareImage: (() -> Unit)? = null, shareBusy: Boolean = false, onAddToToday: (() -> Unit)? = null, actions: MoreActions = MoreActions()) {
+internal fun BoxScope.ChatHeader(title: String, tabs: List<CatalogSession>, closedTabs: List<CatalogSession>, currentId: String, creating: Boolean, busy: String?, onBack: () -> Unit, onSelectTab: (String) -> Unit, onNewTab: () -> Unit, onChangeTab: (String, Boolean) -> Unit, machine: String = "", machineOnline: Boolean? = null, loadMachine: suspend () -> MachinePanelData = { MachinePanelData() }, onBrowseFiles: (() -> Unit)? = null, previews: PreviewMenu? = null, status: StatusMenu? = null, onShareImage: (() -> Unit)? = null, shareBusy: Boolean = false, onAddToToday: (() -> Unit)? = null, actions: MoreActions = MoreActions(), leadingChrome: ChatLeadingChrome = ChatLeadingChrome.Back(onBack)) {
     var expanded by remember(currentId) { mutableStateOf(false) }
     var history by remember(currentId) { mutableStateOf(false) }
     var restoringId by remember(currentId) { mutableStateOf<String?>(null) }
@@ -2954,7 +2959,16 @@ internal fun BoxScope.ChatHeader(title: String, tabs: List<CatalogSession>, clos
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(LodySpacing.xs),
     ) {
-        RoundButton(LodyIcons.Back, stringResource(R.string.chat_back), visualSize = LodySize.controlMd, onClick = onBack)
+        when (leadingChrome) {
+            is ChatLeadingChrome.Back -> RoundButton(LodyIcons.Back, stringResource(R.string.chat_back), visualSize = LodySize.controlMd, onClick = leadingChrome.onBack)
+            is ChatLeadingChrome.SidebarToggle -> RoundButton(
+                LodyIcons.PanelLeft,
+                stringResource(if (leadingChrome.sidebarVisible) R.string.adaptive_sidebar_hide else R.string.adaptive_sidebar_show),
+                visualSize = LodySize.controlMd,
+                onClick = leadingChrome.onToggle,
+            )
+            ChatLeadingChrome.None -> Spacer(Modifier.width(LodySpacing.sm))
+        }
         Column(Modifier.weight(1f).padding(end = BackButtonVisualInset)) {
             key(currentId) { ConversationTitle(title) }
             if (machine.isNotBlank()) MachineItem(machine, machineOnline, loadMachine)

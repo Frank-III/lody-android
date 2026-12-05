@@ -303,6 +303,8 @@ fun TodayTabHost(
     onConsumedExternalTarget: () -> Unit,
     bottomBarPadding: PaddingValues,
     onChromeOccupancyChanged: (hideHomeBottomBar: Boolean) -> Unit,
+    /** Optional leading navigation button (e.g. sidebar toggle in adaptive split detail pane). */
+    leadingNavAction: (@Composable () -> Unit)? = null,
 ) {
     val colors = TodayPalette.current()
     val context = LocalContext.current
@@ -715,6 +717,7 @@ fun TodayTabHost(
                 canRedo = activeEditingPage?.canRedo == true,
                 hasMultipleMembers = orderedMembers.size > 1,
                 colors = colors,
+                leadingNavAction = leadingNavAction,
                 onBack = {
                     exitEditAndBatch()
                     if (focusStack.isNotEmpty()) focusStack.removeAt(focusStack.lastIndex)
@@ -1121,6 +1124,7 @@ private fun TodayTopBar(
     canRedo: Boolean,
     hasMultipleMembers: Boolean,
     colors: TodayColors,
+    leadingNavAction: (@Composable () -> Unit)? = null,
     onBack: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -1145,6 +1149,8 @@ private fun TodayTopBar(
                     Icon(LodyIcons.Back, contentDescription = stringResource(R.string.chat_back), tint = colors.accent, modifier = Modifier.size(22.dp))
                     Text(parentLabel, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colors.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+            } else {
+                leadingNavAction?.invoke()
             }
         },
         title = {

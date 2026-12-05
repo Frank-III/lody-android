@@ -1483,4 +1483,8 @@
     <string name="session_rename_ai_failed">AI 生成标题失败</string>
     <string name="session_rename_ai_timeout">生成标题超时</string>
     <string name="session_rename_ai_unavailable">当前对话暂不可用 AI 生成标题</string>
+    <string name="adaptive_sidebar_show">显示边栏</string>
+    <string name="adaptive_sidebar_hide">隐藏边栏</string>
+    <string name="adaptive_detail_title">选择会话</string>
+    <string name="adaptive_detail_message">从面板中选择一个会话，在这里打开。</string>
 </resources>
