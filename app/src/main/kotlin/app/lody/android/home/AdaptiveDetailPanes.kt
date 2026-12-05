@@ -50,6 +50,7 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -65,6 +66,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -208,8 +210,9 @@ internal fun AdaptiveDetailPlaceholder(
 
 /**
  * Multi-pane host for regular windows:
- * - `Wide`: collapsible leading Chats sidebar beside the detail pane.
- * - `Book`: `[Sidebar | Hinge | Detail]`, the sidebar filling the leading half up to the fold.
+ * - `Wide`: collapsible leading Chats sidebar beside the detail pane, plus a trailing docked
+ *   [inspector] (which takes the sidebar's room below the three-pane width).
+ * - `Book`: `[Sidebar | Hinge | Detail]`, or `[Detail | Hinge | Inspector]` while an inspector is open.
  * - `Tall`: full-width detail with the Chats list as an overlay drawer.
  */
 @Composable
@@ -219,6 +222,7 @@ internal fun AdaptiveRegularShell(
     onDismissOverlayDrawer: () -> Unit,
     sidebar: @Composable () -> Unit,
     detail: @Composable () -> Unit,
+    inspector: (@Composable () -> Unit)?,
 ) {
     val colors = LodyTheme.colors
     val context = LocalContext.current
@@ -226,15 +230,24 @@ internal fun AdaptiveRegularShell(
     val startSafeInset = WindowInsets.safeDrawing.only(WindowInsetsSides.Start)
     val endSafeInset = WindowInsets.safeDrawing.only(WindowInsetsSides.End)
     val bookStartHalfWidth = bookLeadingHalfWidth(layout, LocalLayoutDirection.current)
+    val showingInspector = layout.isWide && visibility.showInspectorInline && inspector != null
     var preferredSidebarWidth by remember { mutableStateOf(AdaptivePanePreferences.loadSidebarWidth(context)) }
     var draggingSidebar by remember { mutableStateOf(false) }
-    val resolvedSidebarWidth = resolveSidebarPaneWidth(layout.widthDp, layout.sidebarWidthDp, preferredSidebarWidth)
+    var preferredInspectorFraction by remember { mutableStateOf(AdaptivePanePreferences.loadInspectorFraction(context)) }
+    var draggingInspector by remember { mutableStateOf(false) }
+    val reservedForInspector = if (showingInspector) AdaptiveHomeLayout.MinInspectorWidth else 0.dp
+    val resolvedSidebarWidth = resolveSidebarPaneWidth(
+        windowWidthDp = layout.widthDp,
+        defaultWidthDp = layout.sidebarWidthDp,
+        preferredWidthDp = preferredSidebarWidth,
+        reservedTrailingDp = reservedForInspector,
+    )
     val sidebarWidth = rememberSidebarWidth(layout, visibility.showSidebarInline, resolvedSidebarWidth, draggingSidebar)
     val sidebarHasWidth by remember(sidebarWidth) { derivedStateOf { sidebarWidth.value > 0.dp } }
     // `sidebar()` hosts the movable Chats list: it must never be composed in two places at once.
     val inlineSidebarMounted = when (layout.mode) {
-        HomeLayoutMode.Wide -> visibility.showSidebarInline || sidebarHasWidth
-        HomeLayoutMode.Book -> true
+        HomeLayoutMode.Wide -> !visibility.showSidebarOverlay && (visibility.showSidebarInline || sidebarHasWidth)
+        HomeLayoutMode.Book -> !visibility.bookInspectorSwap && !visibility.showSidebarOverlay
         else -> false
     }
 
@@ -247,7 +260,7 @@ internal fun AdaptiveRegularShell(
                         .fillMaxHeight()
                         .consumeWindowInsets(endSafeInset),
                 ) {
-                    sidebar()
+                    if (visibility.bookInspectorSwap) detail() else if (inlineSidebarMounted) sidebar()
                 }
                 HingeSeparator(layout.hingeGapDp.coerceAtLeast(LodyStroke.default))
                 Box(
@@ -256,73 +269,140 @@ internal fun AdaptiveRegularShell(
                         .fillMaxHeight()
                         .consumeWindowInsets(startSafeInset),
                 ) {
-                    detail()
+                    if (visibility.bookInspectorSwap && inspector != null) inspector() else detail()
                 }
             }
-            HomeLayoutMode.Wide -> Box(Modifier.fillMaxSize()) {
-                Row(Modifier.fillMaxSize()) {
-                    if (inlineSidebarMounted) {
-                        // The width animates in the layout phase only, so collapsing does not recompose
-                        // the shell every frame.
-                        Box(
-                            Modifier
-                                .layout { measurable, constraints ->
-                                    val width = sidebarWidth.value.roundToPx().coerceIn(0, constraints.maxWidth)
-                                    val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
-                                    layout(width, placeable.height) { placeable.place(0, 0) }
-                                }
-                                .fillMaxHeight()
-                                .clipToBounds()
-                                .consumeWindowInsets(endSafeInset),
-                        ) {
+            HomeLayoutMode.Wide -> {
+                var wideWidthPx by remember { mutableIntStateOf(0) }
+                val wideWidthDp = if (wideWidthPx > 0) with(density) { wideWidthPx.toDp() } else layout.widthDp
+                val availableAfterSidebar = (wideWidthDp - if (visibility.showSidebarInline) resolvedSidebarWidth else 0.dp)
+                    .coerceAtLeast(0.dp)
+                val targetInspectorWidth = resolveInspectorPaneWidth(availableAfterSidebar, preferredInspectorFraction)
+                val inspectorWidth = rememberInspectorWidth(targetInspectorWidth, availableAfterSidebar, draggingInspector)
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .onSizeChanged { wideWidthPx = it.width },
+                ) {
+                    Row(Modifier.fillMaxSize()) {
+                        if (inlineSidebarMounted) {
+                            // The width animates in the layout phase only, so collapsing does not recompose
+                            // the shell every frame.
                             Box(
                                 Modifier
-                                    .requiredWidth(resolvedSidebarWidth)
-                                    .fillMaxHeight(),
+                                    .layout { measurable, constraints ->
+                                        val width = sidebarWidth.value.roundToPx().coerceIn(0, constraints.maxWidth)
+                                        val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+                                        layout(width, placeable.height) { placeable.place(0, 0) }
+                                    }
+                                    .fillMaxHeight()
+                                    .clipToBounds()
+                                    .consumeWindowInsets(endSafeInset),
                             ) {
-                                sidebar()
+                                Box(
+                                    Modifier
+                                        .requiredWidth(resolvedSidebarWidth)
+                                        .fillMaxHeight(),
+                                ) {
+                                    sidebar()
+                                }
+                            }
+                            VerticalDivider(color = colors.borderSubtle)
+                        }
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .then(if (inlineSidebarMounted) Modifier.consumeWindowInsets(startSafeInset) else Modifier)
+                                .then(if (showingInspector) Modifier.consumeWindowInsets(endSafeInset) else Modifier),
+                        ) {
+                            detail()
+                        }
+                        if (showingInspector) {
+                            VerticalDivider(color = colors.borderSubtle)
+                            Box(
+                                Modifier
+                                    .layout { measurable, constraints ->
+                                        val width = inspectorWidth.value.roundToPx().coerceIn(0, constraints.maxWidth)
+                                        val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+                                        layout(width, placeable.height) { placeable.place(0, 0) }
+                                    }
+                                    .fillMaxHeight()
+                                    .consumeWindowInsets(startSafeInset),
+                            ) {
+                                inspector()
                             }
                         }
-                        VerticalDivider(color = colors.borderSubtle)
                     }
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .then(if (inlineSidebarMounted) Modifier.consumeWindowInsets(startSafeInset) else Modifier),
-                    ) {
-                        detail()
+                    if (visibility.showSidebarInline) {
+                        var dragOriginWidth by remember { mutableStateOf(resolvedSidebarWidth) }
+                        var dragAccumulatedDp by remember { mutableStateOf(0.dp) }
+                        SplitResizeSash(
+                            seamOffsetPx = { with(density) { sidebarWidth.value.roundToPx() } },
+                            onDragStart = {
+                                draggingSidebar = true
+                                dragOriginWidth = resolvedSidebarWidth
+                                dragAccumulatedDp = 0.dp
+                            },
+                            onDragDelta = { logicalDeltaDp ->
+                                dragAccumulatedDp += logicalDeltaDp
+                                preferredSidebarWidth = resolveSidebarPaneWidth(
+                                    windowWidthDp = wideWidthDp,
+                                    defaultWidthDp = layout.sidebarWidthDp,
+                                    preferredWidthDp = dragOriginWidth + dragAccumulatedDp,
+                                    reservedTrailingDp = reservedForInspector,
+                                )
+                            },
+                            onDragEnd = {
+                                draggingSidebar = false
+                                AdaptivePanePreferences.storeSidebarWidth(context, preferredSidebarWidth)
+                            },
+                            onDoubleTapReset = {
+                                draggingSidebar = false
+                                preferredSidebarWidth = null
+                                AdaptivePanePreferences.storeSidebarWidth(context, null)
+                            },
+                            modifier = Modifier.align(Alignment.TopStart),
+                        )
                     }
-                }
-                if (visibility.showSidebarInline) {
-                    var dragOriginWidth by remember { mutableStateOf(resolvedSidebarWidth) }
-                    var dragAccumulatedDp by remember { mutableStateOf(0.dp) }
-                    SplitResizeSash(
-                        seamOffsetPx = { with(density) { sidebarWidth.value.roundToPx() } },
-                        onDragStart = {
-                            draggingSidebar = true
-                            dragOriginWidth = resolvedSidebarWidth
-                            dragAccumulatedDp = 0.dp
-                        },
-                        onDragDelta = { logicalDeltaDp ->
-                            dragAccumulatedDp += logicalDeltaDp
-                            preferredSidebarWidth = resolveSidebarPaneWidth(
-                                windowWidthDp = layout.widthDp,
-                                defaultWidthDp = layout.sidebarWidthDp,
-                                preferredWidthDp = dragOriginWidth + dragAccumulatedDp,
-                            )
-                        },
-                        onDragEnd = {
-                            draggingSidebar = false
-                            AdaptivePanePreferences.storeSidebarWidth(context, preferredSidebarWidth)
-                        },
-                        onDoubleTapReset = {
-                            draggingSidebar = false
-                            preferredSidebarWidth = null
-                            AdaptivePanePreferences.storeSidebarWidth(context, null)
-                        },
-                        modifier = Modifier.align(Alignment.TopStart),
-                    )
+                    if (showingInspector && availableAfterSidebar > 0.dp) {
+                        var dragOriginWidth by remember { mutableStateOf(targetInspectorWidth) }
+                        var dragAccumulatedDp by remember { mutableStateOf(0.dp) }
+                        SplitResizeSash(
+                            seamOffsetPx = {
+                                val totalPx = if (wideWidthPx > 0) wideWidthPx else with(density) { wideWidthDp.roundToPx() }
+                                (totalPx - with(density) { inspectorWidth.value.roundToPx() }).coerceAtLeast(0)
+                            },
+                            onDragStart = {
+                                draggingInspector = true
+                                dragOriginWidth = targetInspectorWidth
+                                dragAccumulatedDp = 0.dp
+                            },
+                            onDragDelta = { logicalDeltaDp ->
+                                dragAccumulatedDp += logicalDeltaDp
+                                // Moving the divider toward the leading side widens the trailing inspector.
+                                val candidateWidth = dragOriginWidth - dragAccumulatedDp
+                                if (availableAfterSidebar > 0.dp) {
+                                    val rawFraction = (candidateWidth / availableAfterSidebar).coerceIn(
+                                        AdaptiveHomeLayout.MinInspectorFraction,
+                                        AdaptiveHomeLayout.MaxInspectorFraction,
+                                    )
+                                    val clampedWidth = resolveInspectorPaneWidth(availableAfterSidebar, rawFraction)
+                                    preferredInspectorFraction = clampedWidth / availableAfterSidebar
+                                }
+                            },
+                            onDragEnd = {
+                                draggingInspector = false
+                                AdaptivePanePreferences.storeInspectorFraction(context, preferredInspectorFraction)
+                            },
+                            onDoubleTapReset = {
+                                draggingInspector = false
+                                preferredInspectorFraction = null
+                                AdaptivePanePreferences.storeInspectorFraction(context, null)
+                            },
+                            modifier = Modifier.align(Alignment.TopStart),
+                        )
+                    }
                 }
             }
             HomeLayoutMode.Tall, HomeLayoutMode.Compact, HomeLayoutMode.Tabletop -> Box(Modifier.fillMaxSize()) {
@@ -354,7 +434,7 @@ internal fun AdaptiveRegularShell(
             Row(Modifier.fillMaxHeight()) {
                 Box(
                     Modifier
-                        .width(AdaptiveHomeLayout.OverlayDrawerWidth)
+                        .width(if (layout.isBook) bookStartHalfWidth else AdaptiveHomeLayout.OverlayDrawerWidth)
                         .fillMaxHeight()
                         .background(colors.bgBase)
                         .consumeWindowInsets(endSafeInset),
@@ -406,10 +486,31 @@ private fun rememberSidebarWidth(
     return width
 }
 
+/** Docked inspector width: snaps while dragging or resizing the window, animates on double-tap reset. */
+@Composable
+private fun rememberInspectorWidth(
+    targetWidth: Dp,
+    availableWidth: Dp,
+    dragging: Boolean,
+): Animatable<Dp, AnimationVector1D> {
+    val width = remember { Animatable(targetWidth, Dp.VectorConverter) }
+    var lastAvailable by remember { mutableStateOf(availableWidth) }
+    LaunchedEffect(targetWidth, availableWidth, dragging) {
+        if (dragging || lastAvailable != availableWidth) {
+            lastAvailable = availableWidth
+            width.snapTo(targetWidth)
+        } else {
+            width.animateTo(targetWidth, tween(LodyMotion.baseMillis, easing = LodyMotion.standard))
+        }
+    }
+    return width
+}
+
 /** Device-local storage for user-dragged split divider widths (matches iOS `UserDefaults`). */
 internal object AdaptivePanePreferences {
     private const val PREFS = "adaptive-pane-widths"
     private const val KEY_SIDEBAR_WIDTH_DP = "sidebar_width_dp"
+    private const val KEY_INSPECTOR_FRACTION = "inspector_fraction"
 
     fun loadSidebarWidth(context: Context): Dp? {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getFloat(KEY_SIDEBAR_WIDTH_DP, -1f)
@@ -419,6 +520,17 @@ internal object AdaptivePanePreferences {
     fun storeSidebarWidth(context: Context, width: Dp?) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
             if (width == null) remove(KEY_SIDEBAR_WIDTH_DP) else putFloat(KEY_SIDEBAR_WIDTH_DP, width.value)
+        }
+    }
+
+    fun loadInspectorFraction(context: Context): Float? {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getFloat(KEY_INSPECTOR_FRACTION, -1f)
+        return if (raw > 0f) raw else null
+    }
+
+    fun storeInspectorFraction(context: Context, fraction: Float?) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            if (fraction == null) remove(KEY_INSPECTOR_FRACTION) else putFloat(KEY_INSPECTOR_FRACTION, fraction)
         }
     }
 }

@@ -300,12 +300,14 @@ internal fun ProjectFilesSheet(
     openExternal: (String) -> Unit,
     onDismiss: () -> Unit,
     startFile: String? = null,
+    inInspector: Boolean = false,
 ) {
     val colors = LodyTheme.colors
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var stack by remember(startFile) { mutableStateOf(listOf(if (startFile != null) FilesPage.File(startFile) else FilesPage.Folder(""))) }
-    BackHandler(enabled = stack.size > 1) { stack = stack.dropLast(1) }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = colors.bgBase) {
+    BackHandler(enabled = stack.size > 1 || inInspector) {
+        if (stack.size > 1) stack = stack.dropLast(1) else onDismiss()
+    }
+    val content: @Composable () -> Unit = {
         AnimatedContent(
             targetState = stack,
             transitionSpec = {
@@ -318,12 +320,20 @@ internal fun ProjectFilesSheet(
         ) { pages ->
             val page = pages.last()
             val back: (() -> Unit)? = if (pages.size > 1) ({ stack = pages.dropLast(1) }) else null
-            Column(Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
+            Column(if (inInspector) Modifier.fillMaxSize() else Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
                 when (page) {
                     is FilesPage.Folder -> FolderPage(page.path, listDir, back) { stack = pages + it }
                     is FilesPage.File -> FilePage(page.path, readFile, back, openExternal) { stack = pages + FilesPage.File(it) }
                 }
             }
+        }
+    }
+    if (inInspector) {
+        DockedInspectorFrame(onClose = onDismiss, content = content)
+    } else {
+        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = colors.bgBase) {
+            content()
         }
     }
 }

@@ -46,7 +46,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import app.lody.android.chat.ChatLeadingChrome
+import app.lody.android.chat.ChatInspectorHost
 import app.lody.android.chat.TabBrowsing
+import app.lody.android.chat.TabletopHinge
 import app.lody.android.runtime.StatusClock
 import app.lody.android.chat.ChatRepository
 import app.lody.android.chat.ChatScreen
@@ -230,12 +232,14 @@ class HomeActivity : ComponentActivity() {
                 var sidebarUserOpen by rememberSaveable { mutableStateOf(true) }
                 var overlayDrawerOpen by rememberSaveable { mutableStateOf(false) }
                 val layout = rememberAdaptiveHomeLayout()
+                val inspectorHost = remember(user?.id, catalog.workspace?.id) { ChatInspectorHost() }
                 val visibility = resolveAdaptivePaneVisibility(
                     layout = layout,
                     sidebarUserOpen = sidebarUserOpen,
                     overlayDrawerOpen = overlayDrawerOpen,
+                    inspectorOpen = inspectorHost.isOpen,
                 )
-                LaunchedEffect(layout.mode) {
+                LaunchedEffect(layout.mode, inspectorHost.isOpen) {
                     if (!visibility.showSidebarOverlay && overlayDrawerOpen) {
                         overlayDrawerOpen = false
                     }
@@ -372,7 +376,7 @@ class HomeActivity : ComponentActivity() {
                         members = members + listOfNotNull(user.let { it.id to (members[it.id] ?: WorkspaceMember(it.id, it.name, it.image)) }).toMap(),
                     )
                     val toggleSidebar: () -> Unit = {
-                        when (resolveSidebarToggleAction(layout)) {
+                        when (resolveSidebarToggleAction(layout, visibility)) {
                             SidebarToggleAction.ToggleOverlayDrawer -> overlayDrawerOpen = !overlayDrawerOpen
                             SidebarToggleAction.ToggleInlineSidebar -> sidebarUserOpen = !sidebarUserOpen
                             SidebarToggleAction.None -> Unit
@@ -539,6 +543,8 @@ class HomeActivity : ComponentActivity() {
                                         },
                                         leadingChrome = args.leadingChrome,
                                         handleBack = args.handleBack,
+                                        inspectorHost = args.inspectorHost,
+                                        tabletopHinge = args.tabletopHinge,
                                     )
                                     openSchedule?.let { editing ->
                                         ScheduleEditorOverlay(app.schedules, chatScope, editing, args.catalog.snapshot, creator,
@@ -595,8 +601,9 @@ class HomeActivity : ComponentActivity() {
                     if (layout.isRegular) {
                         val backCanRevealSidebar = homeTab == HomeTab.Chats && !creating && selectedId != null &&
                             !visibility.sidebarCurrentlyVisible && visibility.showSidebarToggle
-                        BackHandler(enabled = creating || homeTab != HomeTab.Chats || backCanRevealSidebar) {
+                        BackHandler(enabled = inspectorHost.isOpen || creating || homeTab != HomeTab.Chats || backCanRevealSidebar) {
                             when {
+                                inspectorHost.isOpen -> inspectorHost.close()
                                 creating -> creating = false
                                 homeTab != HomeTab.Chats -> homeTab = HomeTab.Chats
                                 backCanRevealSidebar -> toggleSidebar()
@@ -719,6 +726,8 @@ class HomeActivity : ComponentActivity() {
                                             statusView = statusView,
                                             leadingChrome = chatLeadingChrome,
                                             handleBack = false,
+                                            inspectorHost = inspectorHost.takeIf { layout.canDockInspector },
+                                            tabletopHinge = null,
                                             keepSelectionOnToday = true,
                                         ),
                                     )
@@ -729,9 +738,13 @@ class HomeActivity : ComponentActivity() {
                                     )
                                 }
                             },
+                            inspector = inspectorHost.content,
                         )
                     } else {
                         val route = resolveCompactRoute(selectedId, creating, homeTab)
+                        val tabletopHinge = if (layout.isTabletop) {
+                            TabletopHinge(layout.hingeLeadingDp, layout.hingeGapDp)
+                        } else null
                         AnimatedContent(
                             targetState = route, modifier = Modifier.fillMaxSize(),
                             transitionSpec = {
@@ -761,6 +774,8 @@ class HomeActivity : ComponentActivity() {
                                             selectedId = null
                                         },
                                         handleBack = true,
+                                        inspectorHost = null,
+                                        tabletopHinge = tabletopHinge,
                                         keepSelectionOnToday = false,
                                     ),
                                 )
@@ -895,6 +910,8 @@ private data class ActiveChatSlotArgs(
     val statusView: StatusViewService?,
     val leadingChrome: ChatLeadingChrome,
     val handleBack: Boolean,
+    val inspectorHost: ChatInspectorHost?,
+    val tabletopHinge: TabletopHinge?,
     val keepSelectionOnToday: Boolean,
 )
 

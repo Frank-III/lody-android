@@ -1488,4 +1488,5 @@
     <string name="adaptive_detail_title">选择会话</string>
     <string name="adaptive_detail_message">从面板中选择一个会话，在这里打开。</string>
     <string name="adaptive_resize_pane">调整面板宽度</string>
+    <string name="adaptive_close_panel">关闭面板</string>
 </resources>

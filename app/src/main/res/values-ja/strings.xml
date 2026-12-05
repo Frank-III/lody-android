@@ -1466,4 +1466,5 @@
     <string name="adaptive_detail_title">セッションを選択</string>
     <string name="adaptive_detail_message">パネルからセッションを選択すると、ここに表示されます。</string>
     <string name="adaptive_resize_pane">パネルの幅を調整</string>
+    <string name="adaptive_close_panel">パネルを閉じる</string>
 </resources>

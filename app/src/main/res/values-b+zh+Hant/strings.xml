@@ -1466,4 +1466,5 @@
     <string name="adaptive_detail_title">選擇對話</string>
     <string name="adaptive_detail_message">從面板中選擇一個對話以在此開啟。</string>
     <string name="adaptive_resize_pane">調整面板寬度</string>
+    <string name="adaptive_close_panel">關閉面板</string>
 </resources>

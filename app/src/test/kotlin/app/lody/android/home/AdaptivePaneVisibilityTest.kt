@@ -12,6 +12,8 @@ class AdaptivePaneVisibilityTest {
     private val compact = resolveAdaptiveHomeLayout(412.dp, 915.dp)
     private val tall = resolveAdaptiveHomeLayout(640.dp, 960.dp)
     private val foldableWide = resolveAdaptiveHomeLayout(760.dp, 790.dp)
+    private val tabletWide = resolveAdaptiveHomeLayout(1280.dp, 800.dp)
+    private val narrowLandscape = resolveAdaptiveHomeLayout(640.dp, 500.dp)
     private val book = resolveAdaptiveHomeLayout(
         840.dp,
         760.dp,
@@ -74,11 +76,72 @@ class AdaptivePaneVisibilityTest {
     }
 
     @Test
-    fun sidebarToggleActionMatchesPosture() {
-        assertEquals(SidebarToggleAction.None, resolveSidebarToggleAction(compact))
-        assertEquals(SidebarToggleAction.ToggleOverlayDrawer, resolveSidebarToggleAction(tall))
-        assertEquals(SidebarToggleAction.ToggleInlineSidebar, resolveSidebarToggleAction(foldableWide))
-        assertEquals(SidebarToggleAction.None, resolveSidebarToggleAction(book))
+    fun sidebarToggleActionMatchesPostureAndInspector() {
+        fun action(layout: AdaptiveHomeLayout, inspectorOpen: Boolean) = resolveSidebarToggleAction(
+            layout,
+            resolveAdaptivePaneVisibility(layout, sidebarUserOpen = true, overlayDrawerOpen = false, inspectorOpen = inspectorOpen),
+        )
+        assertEquals(SidebarToggleAction.None, action(compact, inspectorOpen = false))
+        assertEquals(SidebarToggleAction.ToggleOverlayDrawer, action(tall, inspectorOpen = false))
+        // Tall never docks, so an open (modal) inspector changes nothing.
+        assertEquals(SidebarToggleAction.ToggleOverlayDrawer, action(tall, inspectorOpen = true))
+        assertEquals(SidebarToggleAction.ToggleInlineSidebar, action(foldableWide, inspectorOpen = false))
+        assertEquals(SidebarToggleAction.ToggleOverlayDrawer, action(foldableWide, inspectorOpen = true))
+        assertEquals(SidebarToggleAction.ToggleInlineSidebar, action(tabletWide, inspectorOpen = true))
+        assertEquals(SidebarToggleAction.None, action(book, inspectorOpen = false))
+        assertEquals(SidebarToggleAction.ToggleOverlayDrawer, action(book, inspectorOpen = true))
+        // Wide landscape below the docking width keeps sheets, so the toggle stays inline.
+        assertEquals(SidebarToggleAction.ToggleInlineSidebar, action(narrowLandscape, inspectorOpen = true))
+    }
+
+    @Test
+    fun inspectorDockingThresholds() {
+        assertTrue(resolveAdaptiveHomeLayout(690.dp, 800.dp).canDockInspector)
+        assertFalse(resolveAdaptiveHomeLayout(690.dp, 800.dp).supportsThreePanes)
+        assertFalse(resolveAdaptiveHomeLayout(1119.dp, 800.dp).supportsThreePanes)
+        assertTrue(resolveAdaptiveHomeLayout(1120.dp, 800.dp).supportsThreePanes)
+        assertFalse(narrowLandscape.canDockInspector)
+        assertFalse(tall.canDockInspector)
+        assertFalse(compact.canDockInspector)
+        assertTrue(book.canDockInspector)
+    }
+
+    @Test
+    fun dockedInspectorTakesTheSidebarRoomBelowThreePanes() {
+        val docked = resolveAdaptivePaneVisibility(foldableWide, sidebarUserOpen = true, overlayDrawerOpen = false, inspectorOpen = true)
+        assertFalse(docked.showSidebarInline)
+        assertTrue(docked.showInspectorInline)
+        assertTrue(docked.showSidebarToggle)
+        assertFalse(docked.sidebarCurrentlyVisible)
+
+        val drawer = resolveAdaptivePaneVisibility(foldableWide, sidebarUserOpen = true, overlayDrawerOpen = true, inspectorOpen = true)
+        assertFalse(drawer.showSidebarInline)
+        assertTrue(drawer.showSidebarOverlay)
+        assertTrue(drawer.showInspectorInline)
+        assertTrue(drawer.sidebarCurrentlyVisible)
+
+        val threePanes = resolveAdaptivePaneVisibility(tabletWide, sidebarUserOpen = true, overlayDrawerOpen = false, inspectorOpen = true)
+        assertTrue(threePanes.showSidebarInline)
+        assertTrue(threePanes.showInspectorInline)
+        assertTrue(threePanes.sidebarCurrentlyVisible)
+
+        val notDockable = resolveAdaptivePaneVisibility(narrowLandscape, sidebarUserOpen = true, overlayDrawerOpen = false, inspectorOpen = true)
+        assertTrue(notDockable.showSidebarInline)
+        assertFalse(notDockable.showInspectorInline)
+    }
+
+    @Test
+    fun bookSwapsToDetailAndInspectorWhileAnInspectorIsOpen() {
+        val swapped = resolveAdaptivePaneVisibility(book, sidebarUserOpen = true, overlayDrawerOpen = false, inspectorOpen = true)
+        assertFalse(swapped.showSidebarInline)
+        assertTrue(swapped.bookInspectorSwap)
+        assertTrue(swapped.showInspectorInline)
+        assertTrue(swapped.showSidebarToggle)
+        assertFalse(swapped.showSidebarOverlay)
+
+        val drawer = resolveAdaptivePaneVisibility(book, sidebarUserOpen = true, overlayDrawerOpen = true, inspectorOpen = true)
+        assertTrue(drawer.showSidebarOverlay)
+        assertTrue(drawer.sidebarCurrentlyVisible)
     }
 
     @Test
@@ -114,5 +177,18 @@ class AdaptivePaneVisibilityTest {
         // Reserved trailing room (e.g. a docked inspector) shrinks the upper bound cleanly.
         assertEquals(460.dp, resolveSidebarPaneWidth(1280.dp, 320.dp, preferredWidthDp = 500.dp, reservedTrailingDp = 280.dp))
         assertEquals(300.dp, resolveSidebarPaneWidth(900.dp, 320.dp, preferredWidthDp = 420.dp, reservedTrailingDp = 280.dp))
+    }
+
+    @Test
+    fun inspectorPaneWidthDefaultsToIosFractionAndClampsBothPanes() {
+        // Default uses iOS 0.45 fraction when no override is stored.
+        assertEquals(450.dp, resolveInspectorPaneWidth(1000.dp, preferredFraction = null))
+        assertEquals(0.dp, resolveInspectorPaneWidth(0.dp, preferredFraction = null))
+
+        // Dragged fraction clamps within [0.28, 0.68] and keeps detail >= 320dp, inspector >= 280dp.
+        assertEquals(280.dp, resolveInspectorPaneWidth(1000.dp, preferredFraction = 0.10f))
+        assertEquals(680.dp, resolveInspectorPaneWidth(1000.dp, preferredFraction = 0.90f))
+        assertEquals(440.dp, resolveInspectorPaneWidth(760.dp, preferredFraction = 0.68f))
+        assertEquals(280.dp, resolveInspectorPaneWidth(680.dp, preferredFraction = 0.30f))
     }
 }

@@ -1534,4 +1534,5 @@
     <string name="adaptive_detail_title">Sélectionner une session</string>
     <string name="adaptive_detail_message">Choisissez une session dans le panneau pour l’ouvrir ici.</string>
     <string name="adaptive_resize_pane">Redimensionner le panneau</string>
+    <string name="adaptive_close_panel">Fermer le panneau</string>
 </resources>

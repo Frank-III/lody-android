@@ -1466,4 +1466,5 @@
     <string name="adaptive_detail_title">세션 선택</string>
     <string name="adaptive_detail_message">패널에서 세션을 선택하면 이곳에 열립니다.</string>
     <string name="adaptive_resize_pane">패널 너비 조절</string>
+    <string name="adaptive_close_panel">패널 닫기</string>
 </resources>

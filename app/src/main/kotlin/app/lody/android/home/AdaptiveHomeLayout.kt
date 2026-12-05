@@ -80,6 +80,12 @@ data class AdaptiveHomeLayout(
     /** Two panes sit side by side by default (`Wide` and `Book`). */
     val showsSideBySide: Boolean get() = mode == HomeLayoutMode.Wide || mode == HomeLayoutMode.Book
 
+    /** Diffs, project files, PR details and previews dock beside the chat instead of opening as sheets. */
+    val canDockInspector: Boolean get() = (mode == HomeLayoutMode.Wide && widthDp >= MinInspectorWindowWidth) || mode == HomeLayoutMode.Book
+
+    /** Wide enough (`>= 1120 dp`) to keep the sidebar, the chat and a docked inspector side by side. */
+    val supportsThreePanes: Boolean get() = mode == HomeLayoutMode.Wide && widthDp >= ThreePaneMinWidth
+
     companion object {
         val MinRegularHeight: Dp = 480.dp
         val WidePortraitThreshold: Dp = 680.dp
@@ -92,6 +98,12 @@ data class AdaptiveHomeLayout(
         val MinSidebarWidth: Dp = 240.dp
         val MaxSidebarWidth: Dp = 460.dp
         val MinDetailWidth: Dp = 320.dp
+        val MinInspectorWidth: Dp = 280.dp
+        val MinInspectorWindowWidth: Dp = 680.dp
+        val ThreePaneMinWidth: Dp = 1120.dp
+        const val DefaultInspectorFraction: Float = 0.45f
+        const val MinInspectorFraction: Float = 0.28f
+        const val MaxInspectorFraction: Float = 0.68f
     }
 }
 
@@ -178,8 +190,11 @@ fun resolveAdaptiveHomeLayout(
 /** Which Home columns are visible for a regular window (see [resolveAdaptivePaneVisibility]). */
 data class AdaptivePaneVisibility(
     val showSidebarInline: Boolean,
-    /** The Chats list as a drawer over the detail pane (`Tall`). */
+    /** The Chats list as a drawer over the detail pane (`Tall`, or beside a docked inspector). */
     val showSidebarOverlay: Boolean,
+    val showInspectorInline: Boolean,
+    /** `Book` with a docked inspector: the chat moves to the leading half and the inspector takes the other. */
+    val bookInspectorSwap: Boolean,
     /** Whether detail headers offer the sidebar toggle (`LodyIcons.PanelLeft`). */
     val showSidebarToggle: Boolean,
     /** Whether the list is on screen; drives the toggle's TalkBack label. */
@@ -188,37 +203,55 @@ data class AdaptivePaneVisibility(
 
 /**
  * Resolves which Home columns are visible for [layout] given the user's inline sidebar preference
- * (`Wide`) and the transient drawer state (`Tall`). `Book` always pins the list to the leading half.
+ * (`Wide`), the transient drawer state and whether a conversation has an inspector panel open.
+ * A docked inspector takes the sidebar's room below [AdaptiveHomeLayout.ThreePaneMinWidth] and the
+ * trailing half in `Book`; the list then stays reachable as a drawer.
  */
 fun resolveAdaptivePaneVisibility(
     layout: AdaptiveHomeLayout,
     sidebarUserOpen: Boolean,
     overlayDrawerOpen: Boolean,
-): AdaptivePaneVisibility = when (layout.mode) {
-    HomeLayoutMode.Compact, HomeLayoutMode.Tabletop -> AdaptivePaneVisibility(
-        showSidebarInline = false,
-        showSidebarOverlay = false,
-        showSidebarToggle = false,
-        sidebarCurrentlyVisible = false,
-    )
-    HomeLayoutMode.Tall -> AdaptivePaneVisibility(
-        showSidebarInline = false,
-        showSidebarOverlay = overlayDrawerOpen,
-        showSidebarToggle = true,
-        sidebarCurrentlyVisible = overlayDrawerOpen,
-    )
-    HomeLayoutMode.Book -> AdaptivePaneVisibility(
-        showSidebarInline = true,
-        showSidebarOverlay = false,
-        showSidebarToggle = false,
-        sidebarCurrentlyVisible = true,
-    )
-    HomeLayoutMode.Wide -> AdaptivePaneVisibility(
-        showSidebarInline = sidebarUserOpen,
-        showSidebarOverlay = false,
-        showSidebarToggle = true,
-        sidebarCurrentlyVisible = sidebarUserOpen,
-    )
+    inspectorOpen: Boolean = false,
+): AdaptivePaneVisibility {
+    val dockedInspector = inspectorOpen && layout.canDockInspector
+    return when (layout.mode) {
+        HomeLayoutMode.Compact, HomeLayoutMode.Tabletop -> AdaptivePaneVisibility(
+            showSidebarInline = false,
+            showSidebarOverlay = false,
+            showInspectorInline = false,
+            bookInspectorSwap = false,
+            showSidebarToggle = false,
+            sidebarCurrentlyVisible = false,
+        )
+        HomeLayoutMode.Tall -> AdaptivePaneVisibility(
+            showSidebarInline = false,
+            showSidebarOverlay = overlayDrawerOpen,
+            showInspectorInline = false,
+            bookInspectorSwap = false,
+            showSidebarToggle = true,
+            sidebarCurrentlyVisible = overlayDrawerOpen,
+        )
+        HomeLayoutMode.Book -> AdaptivePaneVisibility(
+            showSidebarInline = !dockedInspector,
+            showSidebarOverlay = dockedInspector && overlayDrawerOpen,
+            showInspectorInline = dockedInspector,
+            bookInspectorSwap = dockedInspector,
+            showSidebarToggle = dockedInspector,
+            sidebarCurrentlyVisible = !dockedInspector || overlayDrawerOpen,
+        )
+        HomeLayoutMode.Wide -> {
+            val inlineSidebar = sidebarUserOpen && (!dockedInspector || layout.supportsThreePanes)
+            val overlaySidebar = dockedInspector && !layout.supportsThreePanes && overlayDrawerOpen
+            AdaptivePaneVisibility(
+                showSidebarInline = inlineSidebar,
+                showSidebarOverlay = overlaySidebar,
+                showInspectorInline = dockedInspector,
+                bookInspectorSwap = false,
+                showSidebarToggle = true,
+                sidebarCurrentlyVisible = inlineSidebar || overlaySidebar,
+            )
+        }
+    }
 }
 
 /** Settings sub-pages, lifted to [HomeActivity] so fold/unfold keeps the open Settings page. */
@@ -239,10 +272,19 @@ enum class SidebarToggleAction {
     None,
 }
 
-fun resolveSidebarToggleAction(layout: AdaptiveHomeLayout): SidebarToggleAction = when (layout.mode) {
+fun resolveSidebarToggleAction(
+    layout: AdaptiveHomeLayout,
+    visibility: AdaptivePaneVisibility,
+): SidebarToggleAction = when (layout.mode) {
     HomeLayoutMode.Tall -> SidebarToggleAction.ToggleOverlayDrawer
-    HomeLayoutMode.Wide -> SidebarToggleAction.ToggleInlineSidebar
-    HomeLayoutMode.Compact, HomeLayoutMode.Book, HomeLayoutMode.Tabletop -> SidebarToggleAction.None
+    // A docked inspector below the three-pane width has taken the sidebar's room.
+    HomeLayoutMode.Wide -> if (visibility.showInspectorInline && !layout.supportsThreePanes) {
+        SidebarToggleAction.ToggleOverlayDrawer
+    } else {
+        SidebarToggleAction.ToggleInlineSidebar
+    }
+    HomeLayoutMode.Book -> if (visibility.bookInspectorSwap) SidebarToggleAction.ToggleOverlayDrawer else SidebarToggleAction.None
+    HomeLayoutMode.Compact, HomeLayoutMode.Tabletop -> SidebarToggleAction.None
 }
 
 /**
@@ -287,6 +329,24 @@ fun resolveSidebarPaneWidth(
         .coerceAtMost(AdaptiveHomeLayout.MaxSidebarWidth)
         .coerceAtLeast(AdaptiveHomeLayout.MinSidebarWidth)
     return (preferredWidthDp ?: defaultWidthDp).coerceIn(AdaptiveHomeLayout.MinSidebarWidth, maxAllowed)
+}
+
+/**
+ * Resolves the docked right-hand inspector width inside [availableWidthDp] (the detail + inspector
+ * area after any visible inline sidebar), defaulting to iOS's 0.45 fraction and clamping so both
+ * detail (`>= 320dp`) and inspector (`>= 280dp`) remain usable.
+ */
+fun resolveInspectorPaneWidth(
+    availableWidthDp: Dp,
+    preferredFraction: Float?,
+): Dp {
+    if (availableWidthDp <= 0.dp) return 0.dp
+    val fraction = (preferredFraction ?: AdaptiveHomeLayout.DefaultInspectorFraction)
+        .coerceIn(AdaptiveHomeLayout.MinInspectorFraction, AdaptiveHomeLayout.MaxInspectorFraction)
+    val minAllowed = AdaptiveHomeLayout.MinInspectorWidth.coerceAtMost(availableWidthDp)
+    val maxAllowed = (availableWidthDp - AdaptiveHomeLayout.MinDetailWidth)
+        .coerceIn(minAllowed, availableWidthDp)
+    return (availableWidthDp * fraction).coerceIn(minAllowed, maxAllowed)
 }
 
 internal fun FoldingFeature.toHingeFeature(density: Density): HingeFeature = with(density) {
