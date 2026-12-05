@@ -37,6 +37,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
@@ -44,7 +45,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import app.lody.android.chat.ChatInspectorHost
+import app.lody.android.chat.ChatLeadingChrome
 import app.lody.android.chat.TabBrowsing
+import app.lody.android.chat.TabletopHinge
 import app.lody.android.runtime.StatusClock
 import app.lody.android.chat.ChatRepository
 import app.lody.android.chat.ChatScreen
@@ -52,6 +56,8 @@ import app.lody.android.create.CreateSessionScreen
 import androidx.compose.animation.*
 import androidx.compose.animation.core.tween
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.unit.dp
 import app.lody.android.runtime.CatalogSession
 import app.lody.android.runtime.RuntimeScope
 import androidx.compose.runtime.getValue
@@ -73,9 +79,12 @@ import app.lody.android.designsystem.LodyRadius
 import app.lody.android.designsystem.LodySize
 import app.lody.android.designsystem.LodySpacing
 import app.lody.android.designsystem.LodyTheme
+import app.lody.android.runtime.StatusViewScope
 import app.lody.android.today.TodayDateHelper
 import app.lody.android.today.TodayDeepLink
+import app.lody.android.today.TodayE2eeLockScreen
 import app.lody.android.today.TodayExternalTarget
+import app.lody.android.today.TodayTabHost
 import app.lody.android.today.appendSessionToLocalToday
 
 /** Launcher: sign-in when there is no account, otherwise the Home chat list. Reads app-owned state only. */
@@ -217,6 +226,23 @@ class HomeActivity : ComponentActivity() {
                 var selectedId by rememberSaveable(user?.id, catalog.workspace?.id) { mutableStateOf<String?>(null) }
                 var selectedTitle by rememberSaveable(user?.id, catalog.workspace?.id) { mutableStateOf("") }
                 var creating by rememberSaveable(user?.id, catalog.workspace?.id) { mutableStateOf(false) }
+                var homeTab by rememberSaveable(user?.id, catalog.workspace?.id) { mutableStateOf(HomeTab.Chats) }
+                var sidebarUserOpen by rememberSaveable { mutableStateOf(true) }
+                var overlayDrawerOpen by rememberSaveable { mutableStateOf(false) }
+                var newScheduleNonce by remember { mutableIntStateOf(0) }
+                val layout = rememberAdaptiveHomeLayout()
+                val inspectorHost = remember(user?.id, catalog.workspace?.id) { ChatInspectorHost() }
+                val visibility = resolveAdaptivePaneVisibility(
+                    layout = layout,
+                    sidebarUserOpen = sidebarUserOpen,
+                    overlayDrawerOpen = overlayDrawerOpen,
+                    inspectorOpen = inspectorHost.isOpen,
+                )
+                LaunchedEffect(layout.mode, inspectorHost.isOpen) {
+                    if (!visibility.showSidebarOverlay && overlayDrawerOpen) {
+                        overlayDrawerOpen = false
+                    }
+                }
                 LaunchedEffect(pendingTodayDeepLink, account.verified, catalog.workspace?.id, user) {
                     val link = pendingTodayDeepLink ?: return@LaunchedEffect
                     if (!account.verified) return@LaunchedEffect
@@ -232,7 +258,12 @@ class HomeActivity : ComponentActivity() {
                         app.cloud.select(targetWorkspace)
                         return@LaunchedEffect
                     }
-                    selectedId = null; selectedTitle = ""; creating = false
+                    if (!layout.isRegular) {
+                        selectedId = null; selectedTitle = ""
+                    }
+                    creating = false
+                    homeTab = HomeTab.Today
+                    overlayDrawerOpen = false
                     externalTodayTarget = TodayExternalTarget(
                         ownerUserId = link.ownerUserId,
                         anchorDate = link.date,
@@ -245,7 +276,7 @@ class HomeActivity : ComponentActivity() {
                     val workspace = user?.workspaces?.firstOrNull { it.id == target.workspaceId } ?: return@LaunchedEffect
                     if (catalog.workspace?.id != workspace.id) { app.cloud.select(workspace); return@LaunchedEffect }
                     if (catalog.snapshot?.sessions?.any { it.id == target.sessionId } == true) {
-                        selectedId = target.sessionId; selectedTitle = ""; creating = false
+                        selectedId = target.sessionId; selectedTitle = ""; creating = false; homeTab = HomeTab.Chats; overlayDrawerOpen = false
                         app.notifications.consumeClick()
                     }
                 }
@@ -276,6 +307,8 @@ class HomeActivity : ComponentActivity() {
                             selectedId = decision.sessionId
                             selectedTitle = ""
                             creating = false
+                            homeTab = HomeTab.Chats
+                            overlayDrawerOpen = false
                             app.pendingSessionLinks.value = null
                         }
                         is SessionRouteDecision.Discard -> {
@@ -326,51 +359,169 @@ class HomeActivity : ComponentActivity() {
                     val first = user?.workspaces?.firstOrNull()
                     if (first != null && catalog.workspace == null && !account.busy) app.cloud.select(first)
                 }
+                val agentProviders = remember { RuntimeAgentProviderService(app.runtimeOwner) }
+                val roleSettings = remember { RuntimeRoleSettingsService(app.runtimeOwner) }
+                val shortcutSettings = remember { RuntimeShortcutSettingsService(app.runtimeOwner) }
+                val githubSettings = remember { LiveGitHubSettingsService(app.account) }
+                val workspaceMembers = remember { LiveWorkspaceMembersService(app.account, select = { app.cloud.select(it) }) }
+                val projectVisibility = remember { LiveProjectVisibilityService(app.account) }
                 Box(Modifier.fillMaxSize()) {
                     if (user == null) {
                         NativeSignInScreen(account, app.account, this@HomeActivity)
                     } else {
                     val workspace = catalog.workspace
-                    val route = selectedId ?: if (creating) "create" else "home"
-                    AnimatedContent(
-                        targetState = route, modifier = Modifier.fillMaxSize(),
-                        transitionSpec = {
-                            val motion = tween<androidx.compose.ui.unit.IntOffset>(LodyMotion.slowMillis)
-                            if (targetState == "home") {
-                                (slideInHorizontally(motion) { -it / 4 } + fadeIn(tween(LodyMotion.baseMillis))) togetherWith
-                                    slideOutHorizontally(motion) { it }
-                            } else {
-                                slideInHorizontally(motion) { it } togetherWith
-                                    (slideOutHorizontally(motion) { -it / 4 } + fadeOut(tween(LodyMotion.baseMillis)))
-                            }.using(null) // Full-screen pages; IME resizing must not animate the route's size again.
-                        }, label = "session-navigation",
-                    ) { destination ->
-                        val id = destination.takeUnless { it == "create" || it == "home" }
-                        if (id != null && workspace != null) {
-                            val chatScope = RuntimeScope(user.id, workspace.id)
+                    val listUiState = uiState(account, catalog).copy(
+                        members = members + listOfNotNull(user.let { it.id to (members[it.id] ?: WorkspaceMember(it.id, it.name, it.image)) }).toMap(),
+                    )
+                    val toggleSidebar: () -> Unit = {
+                        when {
+                            layout.isTall || visibility.bookInspectorSwap || (layout.isWide && inspectorHost.isOpen && !layout.supportsThreePanes) -> {
+                                overlayDrawerOpen = !overlayDrawerOpen
+                            }
+                            layout.isWide -> {
+                                sidebarUserOpen = !sidebarUserOpen
+                            }
+                        }
+                    }
+                    val toggleSessionRead: ((String, Boolean) -> Unit)? = workspace?.let { selected ->
+                        val toggleScope = RuntimeScope(user.id, selected.id)
+                        val toggle: (String, Boolean) -> Unit = { sessionId, markAsRead ->
+                            activityScope.launch {
+                                try {
+                                    if (markAsRead) {
+                                        val target = remoteCatalog.snapshot?.sessions?.firstOrNull { it.id == sessionId }
+                                        val seenFailed = target?.takeIf(ChatListModel::latestTurnFailed)?.lastFailedUserMsgId
+                                        repository.markRead(toggleScope, sessionId, StatusClock.now(), seenFailed)
+                                    } else repository.markUnread(toggleScope, sessionId)
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) { }
+                            }
+                        }
+                        toggle
+                    }
+                    val submitConvertedTask: ((app.lody.android.runtime.CreateRequest) -> Unit)? = workspace?.let { selected ->
+                        { request -> app.sessionOutbox.submitCreation(RuntimeScope(user.id, selected.id), request) }
+                    }
+
+                    // Movable slots preserve transcript scroll, composer drafts, pending attachments,
+                    // list scroll, and active runtime observations across fold/unfold posture changes.
+                    val chatListSlot = remember(user.id, workspace?.id) {
+                        movableContentOf<ChatListSlotArgs> { args ->
+                            screens.SaveableStateProvider("list/${user.id}/${workspace?.id}") {
+                                ChatListScreen(
+                                    state = args.uiState,
+                                    onSelectWorkspace = {
+                                        app.cloud.select(it)
+                                        if (it.contentMode == WorkspaceContentMode.UNKNOWN) app.account.refreshWorkspaceModes()
+                                    },
+                                    onSignOut = { app.account.logout() },
+                                    onOpenChat = { row ->
+                                        val session = args.catalog.snapshot?.sessions?.firstOrNull { it.id == row.id }
+                                        selectedId = if (args.activeScope != null && session != null) {
+                                            browsing.resolve(args.activeScope, session, args.catalog.snapshot?.sessions.orEmpty())
+                                        } else row.id
+                                        selectedTitle = if (selectedId == row.id) row.title else ""
+                                        creating = false
+                                        homeTab = HomeTab.Chats
+                                        overlayDrawerOpen = false
+                                    },
+                                    onNewChat = {
+                                        creating = true
+                                        homeTab = HomeTab.Chats
+                                        overlayDrawerOpen = false
+                                    },
+                                    schedules = app.schedules,
+                                    creation = creator,
+                                    agentProviders = agentProviders,
+                                    roleSettings = roleSettings,
+                                    shortcutSettings = shortcutSettings,
+                                    settingsCache = app.settingsCache,
+                                    githubSettings = githubSettings,
+                                    workspaceMembers = workspaceMembers,
+                                    projectVisibility = projectVisibility,
+                                    scope = args.workspace?.let { RuntimeScope(user.id, it.id) },
+                                    onOpenSession = { id ->
+                                        selectedId = id
+                                        selectedTitle = ""
+                                        creating = false
+                                        homeTab = HomeTab.Chats
+                                        overlayDrawerOpen = false
+                                    },
+                                    statusView = args.statusView,
+                                    onSetArchived = args.workspace?.let { selected ->
+                                        val write: suspend (String, Boolean) -> Unit = { id, archived -> repository.setArchived(RuntimeScope(user.id, selected.id), id, archived) }
+                                        write
+                                    },
+                                    onRenameSession = args.workspace?.let { selected ->
+                                        val write: suspend (String, String) -> Unit = { id, title -> repository.rename(RuntimeScope(user.id, selected.id), id, title) }
+                                        write
+                                    },
+                                    onGenerateSessionTitle = args.workspace?.let { selected ->
+                                        val generate: suspend (String) -> app.lody.android.runtime.GeneratedSessionTitleResult = { id -> repository.generateSessionTitle(RuntimeScope(user.id, selected.id), id) }
+                                        generate
+                                    },
+                                    todayService = app.today,
+                                    onToggleSessionRead = args.onToggleSessionRead,
+                                    onSubmitConvertedTask = args.onSubmitConvertedTask,
+                                    onAddToToday = args.workspace?.takeIf { it.contentMode == WorkspaceContentMode.PLAINTEXT }?.let { selected ->
+                                        val write: suspend (String) -> Unit = { sessionId ->
+                                            app.today.appendSessionToLocalToday(RuntimeScope(user.id, selected.id), sessionId)
+                                        }
+                                        write
+                                    },
+                                    externalTodayTarget = args.externalTodayTarget,
+                                    onConsumedExternalTodayTarget = { externalTodayTarget = null },
+                                    selectedTab = args.selectedTab,
+                                    onSelectTab = { next ->
+                                        homeTab = next
+                                        if (next != HomeTab.Chats) {
+                                            creating = false
+                                            overlayDrawerOpen = false
+                                        }
+                                    },
+                                    selectedSessionId = args.selectedSessionId,
+                                    sidebarMode = args.sidebarMode,
+                                    onNewSchedule = {
+                                        homeTab = HomeTab.Schedules
+                                        creating = false
+                                        overlayDrawerOpen = false
+                                        newScheduleNonce += 1
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    val activeChatSlot = remember(user.id, workspace?.id, selectedId) {
+                        movableContentOf<ActiveChatSlotArgs> { args ->
+                            val id = args.id
+                            val ws = args.workspace
+                            val chatScope = RuntimeScope(user.id, ws.id)
                             // A proposal card's Open: that schedule's editor over the conversation, which stays composed underneath.
                             var openSchedule by rememberSaveable(id) { mutableStateOf<String?>(null) }
                             var scheduleClosed by remember(id) { mutableIntStateOf(0) }
-                            val activeDraft = draftTab?.takeIf { it.id == id }
+                            val activeDraft = args.draftTab?.takeIf { it.id == id }
                             Box(Modifier.fillMaxSize()) {
                                 ChatScreen(
                                     repository, chatScope, id,
-                                    chatContext(catalog, id, selectedTitle, user, activeDraft).copy(readOnly = members[user.id]?.readOnly == true),
+                                    chatContext(args.catalog, id, args.selectedTitle, user, activeDraft).copy(readOnly = args.members[user.id]?.readOnly == true),
                                     onBack = { if (draftTab?.id == id) draftTab = null; selectedId = null },
                                     onSelectTab = { if (draftTab?.id == id) draftTab = null; selectedId = it; selectedTitle = "" },
-                                    persistDraft = workspace.contentMode == WorkspaceContentMode.PLAINTEXT,
-                                    statusView = statusView,
+                                    persistDraft = ws.contentMode == WorkspaceContentMode.PLAINTEXT,
+                                    statusView = args.statusView,
                                     onOpenSchedule = { openSchedule = it },
                                     proposalRefresh = scheduleClosed,
                                     isDraftTab = activeDraft != null,
                                     onNewTab = { draft -> draftTab = draft; selectedId = draft.id; selectedTitle = draft.title },
                                     onSubmitDraftTab = { request -> draftTab = null; app.sessionOutbox.submitCreation(chatScope, request); selectedTitle = request.optimisticTitle.take(200) },
-                                    onAddToToday = if (workspace.contentMode == WorkspaceContentMode.PLAINTEXT && activeDraft == null) {
+                                    onAddToToday = if (ws.contentMode == WorkspaceContentMode.PLAINTEXT && activeDraft == null) {
                                         { app.today.appendSessionToLocalToday(chatScope, id) }
                                     } else null,
                                     onOpenToday = {
                                         if (draftTab?.id == id) draftTab = null
-                                        selectedId = null
+                                        if (!args.keepSelectionOnToday) selectedId = null
+                                        homeTab = HomeTab.Today
                                         externalTodayTarget = TodayExternalTarget(
                                             ownerUserId = user.id,
                                             anchorDate = TodayDateHelper.localToday(),
@@ -380,85 +531,237 @@ class HomeActivity : ComponentActivity() {
                                         if (draftTab?.id == id) draftTab = null
                                         app.pendingSessionLinks.value = link
                                     },
+                                    leadingChrome = args.leadingChrome,
+                                    handleBack = args.handleBack,
+                                    inspectorHost = args.inspectorHost,
+                                    tabletopHinge = args.tabletopHinge,
                                 )
                                 openSchedule?.let { editing ->
-                                    ScheduleEditorOverlay(app.schedules, chatScope, editing, catalog.snapshot, creator,
+                                    ScheduleEditorOverlay(app.schedules, chatScope, editing, args.catalog.snapshot, creator,
                                         onClose = { openSchedule = null; scheduleClosed += 1 },
                                         onOpenSession = { openSchedule = null; scheduleClosed += 1; selectedId = it; selectedTitle = "" })
                                 }
                             }
-                        } else if (destination == "create" && workspace != null) {
-                            // Like web, new session is its own full screen over Home; back returns.
-                            BackHandler { creating = false }
-                            CreateSessionScreen(catalog.snapshot, creator, RuntimeScope(user.id, workspace.id), onSubmit = { request -> app.sessionOutbox.submitCreation(RuntimeScope(user.id, workspace.id), request); selectedId = request.sessionId; selectedTitle = request.optimisticTitle.take(200); creating = false }, onBack = { creating = false }, persistDraft = workspace.contentMode == WorkspaceContentMode.PLAINTEXT)
-                        } else screens.SaveableStateProvider("list/${user.id}/${workspace?.id}") {
-                            ChatListScreen(
-                                state = uiState(account, catalog).copy(members = members + listOfNotNull(user?.let { it.id to (members[it.id] ?: WorkspaceMember(it.id, it.name, it.image)) }).toMap()),
-                                onSelectWorkspace = {
-                                    app.cloud.select(it)
-                                    if (it.contentMode == WorkspaceContentMode.UNKNOWN) app.account.refreshWorkspaceModes()
+                        }
+                    }
+
+                    val createSlot = remember(user.id, workspace?.id) {
+                        movableContentOf<CreateSlotArgs> { args ->
+                            val ws = args.workspace
+                            BackHandler(enabled = args.handleBack) { creating = false }
+                            CreateSessionScreen(
+                                args.catalog.snapshot,
+                                creator,
+                                RuntimeScope(user.id, ws.id),
+                                onSubmit = { request ->
+                                    app.sessionOutbox.submitCreation(RuntimeScope(user.id, ws.id), request)
+                                    selectedId = request.sessionId
+                                    selectedTitle = request.optimisticTitle.take(200)
+                                    creating = false
+                                    homeTab = HomeTab.Chats
                                 },
-                                onSignOut = { app.account.logout() },
-                                onOpenChat = { row ->
-                                    val session = catalog.snapshot?.sessions?.firstOrNull { it.id == row.id }
-                                    selectedId = if (activeScope != null && session != null) browsing.resolve(activeScope, session, catalog.snapshot?.sessions.orEmpty()) else row.id
-                                    selectedTitle = if (selectedId == row.id) row.title else ""
-                                },
-                                onNewChat = { creating = true },
-                                schedules = app.schedules,
-                                creation = creator,
-                                agentProviders = remember { RuntimeAgentProviderService(app.runtimeOwner) },
-                                roleSettings = remember { RuntimeRoleSettingsService(app.runtimeOwner) },
-                                shortcutSettings = remember { RuntimeShortcutSettingsService(app.runtimeOwner) },
-                                settingsCache = app.settingsCache,
-                                githubSettings = remember { LiveGitHubSettingsService(app.account) },
-                                workspaceMembers = remember { LiveWorkspaceMembersService(app.account, select = { app.cloud.select(it) }) },
-                                projectVisibility = remember { LiveProjectVisibilityService(app.account) },
-                                scope = workspace?.let { RuntimeScope(user.id, it.id) },
-                                onOpenSession = { id -> selectedId = id; selectedTitle = "" },
-                                statusView = statusView,
-                                onSetArchived = workspace?.let { selected ->
-                                    val write: suspend (String, Boolean) -> Unit = { id, archived -> repository.setArchived(RuntimeScope(user.id, selected.id), id, archived) }
-                                    write
-                                },
-                                onRenameSession = workspace?.let { selected ->
-                                    val write: suspend (String, String) -> Unit = { id, title -> repository.rename(RuntimeScope(user.id, selected.id), id, title) }
-                                    write
-                                },
-                                onGenerateSessionTitle = workspace?.let { selected ->
-                                    val generate: suspend (String) -> app.lody.android.runtime.GeneratedSessionTitleResult = { id -> repository.generateSessionTitle(RuntimeScope(user.id, selected.id), id) }
-                                    generate
-                                },
-                                todayService = app.today,
-                                onToggleSessionRead = workspace?.let { selected ->
-                                    val toggleScope = RuntimeScope(user.id, selected.id)
-                                    val toggle: (String, Boolean) -> Unit = { sessionId, markAsRead ->
-                                        activityScope.launch {
-                                            try {
-                                                if (markAsRead) {
-                                                    val target = remoteCatalog.snapshot?.sessions?.firstOrNull { it.id == sessionId }
-                                                    val seenFailed = target?.takeIf(ChatListModel::latestTurnFailed)?.lastFailedUserMsgId
-                                                    repository.markRead(toggleScope, sessionId, StatusClock.now(), seenFailed)
-                                                } else repository.markUnread(toggleScope, sessionId)
-                                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                                throw cancelled
-                                            } catch (_: Exception) { }
+                                onBack = { creating = false },
+                                persistDraft = ws.contentMode == WorkspaceContentMode.PLAINTEXT,
+                            )
+                        }
+                    }
+
+                    val listArgs = ChatListSlotArgs(
+                        uiState = listUiState,
+                        catalog = catalog,
+                        workspace = workspace,
+                        activeScope = activeScope,
+                        statusView = statusView,
+                        onToggleSessionRead = toggleSessionRead,
+                        onSubmitConvertedTask = submitConvertedTask,
+                        externalTodayTarget = if (layout.isRegular) null else externalTodayTarget,
+                        selectedTab = homeTab,
+                        selectedSessionId = if (layout.isRegular && homeTab == HomeTab.Chats && !creating) selectedId else null,
+                        sidebarMode = layout.isRegular,
+                    )
+
+                    if (layout.isRegular) {
+                        BackHandler(enabled = overlayDrawerOpen || inspectorHost.isOpen || creating || homeTab != HomeTab.Chats) {
+                            when {
+                                overlayDrawerOpen -> overlayDrawerOpen = false
+                                inspectorHost.isOpen -> inspectorHost.close()
+                                creating -> creating = false
+                                homeTab != HomeTab.Chats -> homeTab = HomeTab.Chats
+                            }
+                        }
+                        val chatLeadingChrome = if (visibility.showSidebarToggle) {
+                            ChatLeadingChrome.SidebarToggle(visibility.sidebarCurrentlyVisible, toggleSidebar)
+                        } else {
+                            ChatLeadingChrome.None
+                        }
+                        AdaptiveRegularShell(
+                            layout = layout,
+                            visibility = visibility,
+                            onDismissOverlayDrawer = { overlayDrawerOpen = false },
+                            sidebar = { chatListSlot(listArgs) },
+                            detail = {
+                                when {
+                                    creating && workspace != null -> createSlot(CreateSlotArgs(catalog, workspace, handleBack = false))
+                                    homeTab == HomeTab.Today && workspace != null -> {
+                                        if (workspace.contentMode == WorkspaceContentMode.E2EE) {
+                                            Box(Modifier.fillMaxSize()) {
+                                                TodayE2eeLockScreen()
+                                                if (visibility.showSidebarToggle) {
+                                                    Box(Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(LodySpacing.xs)) {
+                                                        SidebarToggleButton(visibility.sidebarCurrentlyVisible, toggleSidebar)
+                                                    }
+                                                }
+                                            }
+                                        } else if (workspace.contentMode != WorkspaceContentMode.PLAINTEXT) {
+                                            AdaptiveDetailPlaceholder(visibility.showSidebarToggle, visibility.sidebarCurrentlyVisible, toggleSidebar)
+                                        } else {
+                                            val todayScope = RuntimeScope(user.id, workspace.id)
+                                            val todaySnackbar = remember { SnackbarHostState() }
+                                            val readOnly = members[user.id]?.readOnly == true
+                                            val todayStatusActions = rememberStatusActions(
+                                                statusView.takeUnless { readOnly },
+                                                todaySnackbar,
+                                                StatusViewScope.Mine,
+                                            ) { catalog.snapshot?.sessions.orEmpty() }
+                                            Box(Modifier.fillMaxSize()) {
+                                                TodayTabHost(
+                                                    scope = todayScope,
+                                                    service = app.today,
+                                                    snapshot = catalog.snapshot,
+                                                    members = listUiState.members,
+                                                    creation = creator,
+                                                    statusActions = todayStatusActions,
+                                                    onToggleSessionRead = { sid, markAsRead -> toggleSessionRead?.invoke(sid, markAsRead) },
+                                                    onOpenSession = { sid ->
+                                                        selectedId = sid
+                                                        selectedTitle = ""
+                                                        creating = false
+                                                        homeTab = HomeTab.Chats
+                                                    },
+                                                    onSubmitConvertedTask = { req -> submitConvertedTask?.invoke(req) },
+                                                    externalTarget = externalTodayTarget,
+                                                    onConsumedExternalTarget = { externalTodayTarget = null },
+                                                    bottomBarPadding = PaddingValues(0.dp),
+                                                    onChromeOccupancyChanged = {},
+                                                    leadingNavAction = if (visibility.showSidebarToggle) {
+                                                        { SidebarToggleButton(visibility.sidebarCurrentlyVisible, toggleSidebar) }
+                                                    } else null,
+                                                )
+                                                SnackbarHost(todaySnackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding())
+                                            }
                                         }
                                     }
-                                    toggle
-                                },
-                                onSubmitConvertedTask = workspace?.let { selected ->
-                                    { request -> app.sessionOutbox.submitCreation(RuntimeScope(user.id, selected.id), request) }
-                                },
-                                onAddToToday = workspace?.takeIf { it.contentMode == WorkspaceContentMode.PLAINTEXT }?.let { selected ->
-                                    val write: suspend (String) -> Unit = { sessionId ->
-                                        app.today.appendSessionToLocalToday(RuntimeScope(user.id, selected.id), sessionId)
-                                    }
-                                    write
-                                },
-                                externalTodayTarget = externalTodayTarget,
-                                onConsumedExternalTodayTarget = { externalTodayTarget = null },
-                            )
+                                    homeTab == HomeTab.Schedules -> AdaptiveSchedulesDetailPane(
+                                        state = listUiState,
+                                        schedules = app.schedules,
+                                        creation = creator,
+                                        scope = workspace?.let { RuntimeScope(user.id, it.id) },
+                                        onSelectWorkspace = {
+                                            app.cloud.select(it)
+                                            if (it.contentMode == WorkspaceContentMode.UNKNOWN) app.account.refreshWorkspaceModes()
+                                        },
+                                        onOpenSession = { sid ->
+                                            selectedId = sid
+                                            selectedTitle = ""
+                                            creating = false
+                                            homeTab = HomeTab.Chats
+                                        },
+                                        showSidebarToggle = visibility.showSidebarToggle,
+                                        sidebarVisible = visibility.sidebarCurrentlyVisible,
+                                        onToggleSidebar = toggleSidebar,
+                                        newScheduleNonce = newScheduleNonce,
+                                        onConsumedNewSchedule = { newScheduleNonce = 0 },
+                                    )
+                                    homeTab == HomeTab.Settings -> AdaptiveSettingsDetailPane(
+                                        state = listUiState,
+                                        scope = workspace?.let { RuntimeScope(user.id, it.id) },
+                                        creation = creator,
+                                        agentProviders = agentProviders,
+                                        roleSettings = roleSettings,
+                                        shortcutSettings = shortcutSettings,
+                                        settingsCache = app.settingsCache,
+                                        githubSettings = githubSettings,
+                                        workspaceMembers = workspaceMembers,
+                                        projectVisibility = projectVisibility,
+                                        onSelectWorkspace = {
+                                            app.cloud.select(it)
+                                            if (it.contentMode == WorkspaceContentMode.UNKNOWN) app.account.refreshWorkspaceModes()
+                                        },
+                                        onSignOut = { app.account.logout() },
+                                        showSidebarToggle = visibility.showSidebarToggle,
+                                        sidebarVisible = visibility.sidebarCurrentlyVisible,
+                                        onToggleSidebar = toggleSidebar,
+                                    )
+                                    selectedId != null && workspace != null -> activeChatSlot(
+                                        ActiveChatSlotArgs(
+                                            id = selectedId!!,
+                                            workspace = workspace,
+                                            catalog = catalog,
+                                            selectedTitle = selectedTitle,
+                                            members = members,
+                                            draftTab = draftTab,
+                                            statusView = statusView,
+                                            leadingChrome = chatLeadingChrome,
+                                            handleBack = false,
+                                            inspectorHost = if (layout.canDockInspector) inspectorHost else null,
+                                            tabletopHinge = null,
+                                            keepSelectionOnToday = true,
+                                        ),
+                                    )
+                                    else -> AdaptiveDetailPlaceholder(
+                                        showSidebarToggle = visibility.showSidebarToggle,
+                                        sidebarVisible = visibility.sidebarCurrentlyVisible,
+                                        onToggleSidebar = toggleSidebar,
+                                    )
+                                }
+                            },
+                            inspector = inspectorHost.content,
+                        )
+                    } else {
+                        val route = selectedId ?: if (creating) "create" else "home"
+                        val tabletopHinge = if (layout.isTabletop) {
+                            TabletopHinge(layout.hingeLeadingDp, layout.hingeGapDp)
+                        } else null
+                        AnimatedContent(
+                            targetState = route, modifier = Modifier.fillMaxSize(),
+                            transitionSpec = {
+                                val motion = tween<androidx.compose.ui.unit.IntOffset>(LodyMotion.slowMillis)
+                                if (targetState == "home") {
+                                    (slideInHorizontally(motion) { -it / 4 } + fadeIn(tween(LodyMotion.baseMillis))) togetherWith
+                                        slideOutHorizontally(motion) { it }
+                                } else {
+                                    slideInHorizontally(motion) { it } togetherWith
+                                        (slideOutHorizontally(motion) { -it / 4 } + fadeOut(tween(LodyMotion.baseMillis)))
+                                }.using(null) // Full-screen pages; IME resizing must not animate the route's size again.
+                            }, label = "session-navigation",
+                        ) { destination ->
+                            val id = destination.takeUnless { it == "create" || it == "home" }
+                            if (id != null && workspace != null) {
+                                activeChatSlot(
+                                    ActiveChatSlotArgs(
+                                        id = id,
+                                        workspace = workspace,
+                                        catalog = catalog,
+                                        selectedTitle = selectedTitle,
+                                        members = members,
+                                        draftTab = draftTab,
+                                        statusView = statusView,
+                                        leadingChrome = ChatLeadingChrome.Back {
+                                            if (draftTab?.id == id) draftTab = null
+                                            selectedId = null
+                                        },
+                                        handleBack = true,
+                                        inspectorHost = null,
+                                        tabletopHinge = tabletopHinge,
+                                        keepSelectionOnToday = false,
+                                    ),
+                                )
+                            } else if (destination == "create" && workspace != null) {
+                                // Like web, new session is its own full screen over Home; back returns.
+                                createSlot(CreateSlotArgs(catalog, workspace, handleBack = true))
+                            } else {
+                                chatListSlot(listArgs)
+                            }
                         }
                     }
                 }
@@ -557,3 +860,38 @@ private class RuntimeStatusViewService(private val repository: ChatRepository, p
     override suspend fun run(command: app.lody.android.runtime.StatusViewCommand, list: app.lody.android.runtime.StatusViewScope?) = repository.statusView(scope, command, list)
     override suspend fun presets() = repository.snoozePresets(scope)
 }
+
+private data class ChatListSlotArgs(
+    val uiState: ChatListUiState,
+    val catalog: CatalogState,
+    val workspace: app.lody.android.auth.Workspace?,
+    val activeScope: RuntimeScope?,
+    val statusView: StatusViewService?,
+    val onToggleSessionRead: ((String, Boolean) -> Unit)?,
+    val onSubmitConvertedTask: ((app.lody.android.runtime.CreateRequest) -> Unit)?,
+    val externalTodayTarget: TodayExternalTarget?,
+    val selectedTab: HomeTab,
+    val selectedSessionId: String?,
+    val sidebarMode: Boolean,
+)
+
+private data class ActiveChatSlotArgs(
+    val id: String,
+    val workspace: app.lody.android.auth.Workspace,
+    val catalog: CatalogState,
+    val selectedTitle: String,
+    val members: Map<String, WorkspaceMember>,
+    val draftTab: CatalogSession?,
+    val statusView: StatusViewService?,
+    val leadingChrome: ChatLeadingChrome,
+    val handleBack: Boolean,
+    val inspectorHost: ChatInspectorHost?,
+    val tabletopHinge: TabletopHinge?,
+    val keepSelectionOnToday: Boolean,
+)
+
+private data class CreateSlotArgs(
+    val catalog: CatalogState,
+    val workspace: app.lody.android.auth.Workspace,
+    val handleBack: Boolean,
+)

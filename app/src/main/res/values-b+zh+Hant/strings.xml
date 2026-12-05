@@ -1461,4 +1461,9 @@
     <string name="session_rename_ai_failed">AI 產生標題失敗</string>
     <string name="session_rename_ai_timeout">產生標題逾時</string>
     <string name="session_rename_ai_unavailable">目前對話暫不可用 AI 產生標題</string>
+    <string name="adaptive_sidebar_show">顯示側邊欄</string>
+    <string name="adaptive_sidebar_hide">隱藏側邊欄</string>
+    <string name="adaptive_detail_title">選擇對話</string>
+    <string name="adaptive_detail_message">從面板中選擇一個對話以在此開啟。</string>
+    <string name="adaptive_close_panel">關閉面板</string>
 </resources>

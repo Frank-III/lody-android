@@ -25,9 +25,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -836,9 +839,10 @@ internal fun WorkspaceChangesSheet(
     uncommitted: Boolean = false,
     /** A list the caller already loaded for this scope; reused instead of a second request. */
     initial: app.lody.android.runtime.WorkspaceChanges.Ready? = null,
+    /** True when hosted inside the right-hand inspector column on Wide / Book layouts. */
+    inInspector: Boolean = false,
 ) {
     val colors = LodyTheme.colors
-    val sheet = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var attempt by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var state by androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableStateOf<WorkspaceFiles>(
@@ -861,18 +865,15 @@ internal fun WorkspaceChangesSheet(
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (_: Exception) { WorkspaceFiles.Unavailable(null) }
     }
-    androidx.compose.material3.ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheet,
-        containerColor = colors.bgBase,
-        // The 640 dp default would leave side margins on a landscape phone.
-        sheetMaxWidth = Dp.Infinity,
-        // The list and the diff run to the sheet's own edges; the final list item keeps itself
-        // clear of the navigation bar, so rows pass beneath it instead of stopping above it.
-        dragHandle = { SheetGrabber() },
-        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
-    ) {
-        Box(Modifier.fillMaxWidth().fillMaxHeight(sheetHeightFraction())) {
+    val body: @Composable () -> Unit = {
+        Box(
+            if (inInspector) {
+                Modifier.fillMaxSize().background(colors.bgBase)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.End))
+            } else {
+                Modifier.fillMaxWidth().fillMaxHeight(sheetHeightFraction())
+            },
+        ) {
             when (val current = state) {
                 WorkspaceFiles.Loading -> Box(
                     Modifier.fillMaxSize().padding(top = SheetHeaderRowHeight),
@@ -906,8 +907,28 @@ internal fun WorkspaceChangesSheet(
                 title = stringResource(if (uncommitted) R.string.workspace_changes_title_uncommitted else R.string.workspace_changes_title),
                 refreshEnabled = state !is WorkspaceFiles.Loading,
                 onRefresh = { attempt++ },
+                onClose = if (inInspector) onDismiss else null,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
+        }
+    }
+    if (inInspector) {
+        androidx.activity.compose.BackHandler(enabled = !diffOpen, onBack = onDismiss)
+        body()
+    } else {
+        val sheet = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        androidx.compose.material3.ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheet,
+            containerColor = colors.bgBase,
+            // The 640 dp default would leave side margins on a landscape phone.
+            sheetMaxWidth = Dp.Infinity,
+            // The list and the diff run to the sheet's own edges; the final list item keeps itself
+            // clear of the navigation bar, so rows pass beneath it instead of stopping above it.
+            dragHandle = { SheetGrabber() },
+            contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+        ) {
+            body()
         }
     }
 }
@@ -942,17 +963,34 @@ private fun WorkspaceSheetHeader(
     title: String,
     refreshEnabled: Boolean,
     onRefresh: () -> Unit,
+    onClose: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LodyTheme.colors
     val type = LodyTheme.typography
     Row(
         modifier.fillMaxWidth().pageHeaderFade()
-            .padding(horizontal = TranscriptMargin).padding(bottom = LodySpacing.sm),
+            .padding(horizontal = TranscriptMargin)
+            .padding(top = if (onClose != null) LodySpacing.sm else 0.dp, bottom = LodySpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (onClose != null) {
+            IconButton(onClick = onClose, modifier = Modifier.size(LodySize.controlLg)) {
+                Box(
+                    Modifier.size(LodySize.controlMd).lodyFloatingCapsule(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        LodyIcons.Close,
+                        contentDescription = stringResource(R.string.adaptive_close_panel),
+                        tint = colors.iconPrimary,
+                        modifier = Modifier.size(LodyIconSize.md),
+                    )
+                }
+            }
+        }
         Box(
-            Modifier.weight(1f).padding(start = LodySize.controlLg),
+            Modifier.weight(1f).padding(start = if (onClose != null) 0.dp else LodySize.controlLg),
             contentAlignment = Alignment.Center,
         ) {
             Text(title, style = type.headline, color = colors.textPrimary)

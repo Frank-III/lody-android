@@ -53,10 +53,19 @@ internal fun previewErrorText(code: String?, message: String?): String = when (c
 }
 
 @Composable
-private fun FullScreenPage(onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+private fun FullScreenPage(onClose: () -> Unit, inInspector: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    if (inInspector) {
         BackHandler(onBack = onClose)
-        Column(Modifier.fillMaxSize().background(LodyTheme.colors.bgBase).statusBarsPadding().navigationBarsPadding(), content = content)
+        Column(
+            Modifier.fillMaxSize().background(LodyTheme.colors.bgBase)
+                .statusBarsPadding().navigationBarsPadding(),
+            content = content,
+        )
+    } else {
+        Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+            BackHandler(onBack = onClose)
+            Column(Modifier.fillMaxSize().background(LodyTheme.colors.bgBase).statusBarsPadding().navigationBarsPadding(), content = content)
+        }
     }
 }
 
@@ -172,6 +181,7 @@ internal fun BrowserPreviewPage(
     onStop: (Boolean) -> Unit,
     onCopy: () -> Unit,
     onClose: () -> Unit,
+    inInspector: Boolean = false,
 ) {
     val context = LocalContext.current
     val colors = LodyTheme.colors
@@ -182,7 +192,7 @@ internal fun BrowserPreviewPage(
     val regenerateCopy = stringResource(R.string.preview_link_regenerate)
     val unconfirmedCopy = stringResource(R.string.preview_link_unconfirmed)
 
-    FullScreenPage(onClose) {
+    FullScreenPage(onClose, inInspector = inInspector) {
         PageBar(displayTitle, label.takeIf { it != displayTitle }, onClose) {
             when (status) {
                 BrowserLinkStatus.CHECKING, BrowserLinkStatus.REGENERATING -> {
@@ -339,6 +349,7 @@ internal fun DevicePreviewPage(
     session: DevicePreviewSession,
     cached: PreviewCache.DeviceEntry? = null,
     canShutdownDevice: Boolean = false,
+    inInspector: Boolean = false,
     onClose: () -> Unit,
 ) {
     val colors = LodyTheme.colors
@@ -380,7 +391,7 @@ internal fun DevicePreviewPage(
         }
     }
     var input by remember { mutableStateOf<String?>(null) } // "text" / "url"
-    FullScreenPage(onClose) {
+    FullScreenPage(onClose, inInspector = inInspector) {
         PageBar(if (session.running && session.name.isNotBlank()) session.name else platformName,
             if (session.running) phaseText else if (session.name.isNotBlank()) platformName else null, onClose) {
             if (session.platform == DevicePlatform.ANDROID && session.running) {

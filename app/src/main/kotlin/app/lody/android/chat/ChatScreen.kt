@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -218,8 +219,16 @@ fun ChatScreen(repository: ChatRepository, scope: RuntimeScope, id: String, cont
     onOpenToday: (() -> Unit)? = null,
     /** Routes in-app `https://lody.ai/<ws>/sessions/<id>` and `lody://session/...` links natively. */
     onOpenSessionLink: ((app.lody.android.home.SessionAppLink) -> Unit)? = null,
+    /** Adaptive leading control in [ChatHeader] (Back on Compact/Tabletop, Sidebar toggle on Wide/Tall, None on Book List+Chat). */
+    leadingChrome: ChatLeadingChrome = ChatLeadingChrome.Back(onBack),
+    /** When false, the adaptive host owns system Back navigation. */
+    handleBack: Boolean = true,
+    /** Optional right-hand inspector column host on Wide and Book layouts; null uses sheets/dialogs. */
+    inspectorHost: ChatInspectorHost? = null,
+    /** Horizontal hinge bounds in Tabletop posture; non-null splits transcript above and composer below. */
+    tabletopHinge: TabletopHinge? = null,
 ) {
-    BackHandler(onBack = onBack)
+    BackHandler(enabled = handleBack, onBack = onBack)
     var retry by remember(id, scope) { mutableIntStateOf(0) }
     var status by remember(id, scope) { mutableStateOf("syncing") }
     var liveStatus by remember(id, scope) { mutableStateOf<app.lody.android.runtime.LiveSessionStatus?>(null) }
@@ -1703,12 +1712,31 @@ fun ChatScreen(repository: ChatRepository, scope: RuntimeScope, id: String, cont
         }
     }
     var browsingFiles by remember(id) { mutableStateOf(false) }
-    if (browsingFiles) ProjectFilesSheet(
-        listDir = { path -> repository.listDir(scope, id, path) },
-        readFile = { path -> repository.readFile(scope, id, path) },
-        openExternal = { uri -> runCatching { browser.openUri(uri) } },
-        onDismiss = { browsingFiles = false },
-    )
+    if (browsingFiles) {
+        val dismissFiles = { browsingFiles = false }
+        InspectorSlot(
+            host = inspectorHost,
+            key = "files:$id",
+            onDismiss = dismissFiles,
+            fallback = {
+                ProjectFilesSheet(
+                    listDir = { path -> repository.listDir(scope, id, path) },
+                    readFile = { path -> repository.readFile(scope, id, path) },
+                    openExternal = { uri -> runCatching { browser.openUri(uri) } },
+                    onDismiss = dismissFiles,
+                )
+            },
+            docked = {
+                ProjectFilesSheet(
+                    listDir = { path -> repository.listDir(scope, id, path) },
+                    readFile = { path -> repository.readFile(scope, id, path) },
+                    openExternal = { uri -> runCatching { browser.openUri(uri) } },
+                    onDismiss = dismissFiles,
+                    inInspector = true,
+                )
+            },
+        )
+    }
     // Hosted by the screen, not the action bar: a catalog refresh can change which bar layout
     // fits (a running turn empties its actions), and must not unmount an open sheet.
     var workspaceChangesScope by remember(id) { mutableStateOf<DiffScope?>(null) }
@@ -1716,38 +1744,99 @@ fun ChatScreen(repository: ChatRepository, scope: RuntimeScope, id: String, cont
     var uncommittedChanges by remember(id) { mutableStateOf<WorkspaceChanges.Ready?>(null) }
     var uncommittedLoadedAt by remember(id) { mutableStateOf(0L) }
     workspaceChangesScope?.let { diffScope ->
-        WorkspaceChangesSheet(
-            loadChanges = { repository.workspaceChanges(scope, id, diffScope) },
-            loadDiff = { path -> repository.fileDiff(scope, id, path, diffScope) },
-            initial = uncommittedChanges.takeIf {
-                diffScope == DiffScope.Uncommitted &&
-                    System.currentTimeMillis() - uncommittedLoadedAt <= UncommittedCacheTtlMs
+        val dismissChanges = { workspaceChangesScope = null }
+        val cached = uncommittedChanges.takeIf {
+            diffScope == DiffScope.Uncommitted &&
+                System.currentTimeMillis() - uncommittedLoadedAt <= UncommittedCacheTtlMs
+        }
+        InspectorSlot(
+            host = inspectorHost,
+            key = "changes:$id:$diffScope",
+            onDismiss = dismissChanges,
+            fallback = {
+                WorkspaceChangesSheet(
+                    loadChanges = { repository.workspaceChanges(scope, id, diffScope) },
+                    loadDiff = { path -> repository.fileDiff(scope, id, path, diffScope) },
+                    initial = cached,
+                    uncommitted = diffScope == DiffScope.Uncommitted,
+                    onDismiss = dismissChanges,
+                )
             },
-            uncommitted = diffScope == DiffScope.Uncommitted,
-            onDismiss = { workspaceChangesScope = null },
+            docked = {
+                WorkspaceChangesSheet(
+                    loadChanges = { repository.workspaceChanges(scope, id, diffScope) },
+                    loadDiff = { path -> repository.fileDiff(scope, id, path, diffScope) },
+                    initial = cached,
+                    uncommitted = diffScope == DiffScope.Uncommitted,
+                    onDismiss = dismissChanges,
+                    inInspector = true,
+                )
+            },
         )
     }
     previewFile?.let { path ->
-        ProjectFilesSheet(
-            listDir = { relative -> repository.listDir(scope, id, relative) },
-            readFile = { file -> repository.readFile(scope, id, file) },
-            openExternal = { uri -> runCatching { browser.openUri(uri) } },
-            onDismiss = { previewFile = null },
-            startFile = path,
+        val dismissPreviewFile = { previewFile = null }
+        InspectorSlot(
+            host = inspectorHost,
+            key = "file:$id:$path",
+            onDismiss = dismissPreviewFile,
+            fallback = {
+                ProjectFilesSheet(
+                    listDir = { relative -> repository.listDir(scope, id, relative) },
+                    readFile = { file -> repository.readFile(scope, id, file) },
+                    openExternal = { uri -> runCatching { browser.openUri(uri) } },
+                    onDismiss = dismissPreviewFile,
+                    startFile = path,
+                )
+            },
+            docked = {
+                ProjectFilesSheet(
+                    listDir = { relative -> repository.listDir(scope, id, relative) },
+                    readFile = { file -> repository.readFile(scope, id, file) },
+                    openExternal = { uri -> runCatching { browser.openUri(uri) } },
+                    onDismiss = dismissPreviewFile,
+                    startFile = path,
+                    inInspector = true,
+                )
+            },
         )
     }
     linkedPullRequest?.let { link ->
+        val dismissPr = { linkedPullRequest = null }
         val own = bar?.pullRequest?.takeIf { it.number == link.number && it.repository.equals(link.repository, ignoreCase = true) }
-        if (bar != null && own != null) {
-            PullRequestSheet(PullRequestView.of(bar, own), ciVerdict(own.ci), { coroutines.launch { snackbar.showSnackbar(it) } }, pullRequestPanel) { linkedPullRequest = null }
-        } else {
-            LinkedPullRequestSheet(
-                link, context.session?.pullRequests.orEmpty(),
-                load = { repository.pullRequestDetails(scope, link.repository, link.number) },
-                onCopied = { coroutines.launch { snackbar.showSnackbar(it) } },
-                panelFor = panelFor,
-            ) { linkedPullRequest = null }
-        }
+        InspectorSlot(
+            host = inspectorHost,
+            key = "pr:$id:${link.repository}#${link.number}",
+            onDismiss = dismissPr,
+            fallback = {
+                if (bar != null && own != null) {
+                    PullRequestSheet(PullRequestView.of(bar, own), ciVerdict(own.ci), { coroutines.launch { snackbar.showSnackbar(it) } }, pullRequestPanel, inInspector = false, onDismiss = dismissPr)
+                } else {
+                    LinkedPullRequestSheet(
+                        link, context.session?.pullRequests.orEmpty(),
+                        load = { repository.pullRequestDetails(scope, link.repository, link.number) },
+                        onCopied = { coroutines.launch { snackbar.showSnackbar(it) } },
+                        panelFor = panelFor,
+                        inInspector = false,
+                        onDismiss = dismissPr,
+                    )
+                }
+            },
+            docked = {
+                if (bar != null && own != null) {
+                    PullRequestSheet(PullRequestView.of(bar, own), ciVerdict(own.ci), { coroutines.launch { snackbar.showSnackbar(it) } }, pullRequestPanel, inInspector = true, onDismiss = dismissPr)
+                } else {
+                    LinkedPullRequestSheet(
+                        link, context.session?.pullRequests.orEmpty(),
+                        load = { repository.pullRequestDetails(scope, link.repository, link.number) },
+                        onCopied = { coroutines.launch { snackbar.showSnackbar(it) } },
+                        panelFor = panelFor,
+                        inInspector = true,
+                        onDismiss = dismissPr,
+                    )
+                }
+            },
+        )
     }
     // Remote previews. Device sessions and managed browser WebViews live in `application.previewCache`
     // so switching conversations keeps them alive until explicit Stop, eviction, or logout.
@@ -2041,18 +2130,46 @@ fun ChatScreen(repository: ChatRepository, scope: RuntimeScope, id: String, cont
     devicePage?.let { platform ->
         val entry = if (platform == DevicePlatform.IOS) iosEntry else androidEntry
         val canShutdown = if (platform == DevicePlatform.ANDROID) supportsAndroidShutdown else supportsIosShutdown
-        DevicePreviewPage(entry.session, cached = entry, canShutdownDevice = canShutdown) { devicePage = null }
+        val dismissDevice = { devicePage = null }
+        InspectorSlot(
+            host = inspectorHost,
+            key = "device:$id:$platform",
+            onDismiss = dismissDevice,
+            fallback = { DevicePreviewPage(entry.session, cached = entry, canShutdownDevice = canShutdown, onClose = dismissDevice) },
+            docked = { DevicePreviewPage(entry.session, cached = entry, canShutdownDevice = canShutdown, inInspector = true, onClose = dismissDevice) },
+        )
     }
     if (browserOpen) browserEntry?.let { entry ->
-        BrowserPreviewPage(
-            label = browserCandidate?.label.orEmpty(),
-            entry = entry,
-            stopping = browserBusy,
-            canStopProcess = supportsPreviewStopProcess,
-            onRegenerate = regenerateBrowserPreview,
-            onStop = stopBrowserPreview,
-            onCopy = copyBrowserLink,
-            onClose = { browserOpen = false },
+        val dismissBrowser = { browserOpen = false }
+        InspectorSlot(
+            host = inspectorHost,
+            key = "browser:$id",
+            onDismiss = dismissBrowser,
+            fallback = {
+                BrowserPreviewPage(
+                    label = browserCandidate?.label.orEmpty(),
+                    entry = entry,
+                    stopping = browserBusy,
+                    canStopProcess = supportsPreviewStopProcess,
+                    onRegenerate = regenerateBrowserPreview,
+                    onStop = stopBrowserPreview,
+                    onCopy = copyBrowserLink,
+                    onClose = dismissBrowser,
+                )
+            },
+            docked = {
+                BrowserPreviewPage(
+                    label = browserCandidate?.label.orEmpty(),
+                    entry = entry,
+                    stopping = browserBusy,
+                    canStopProcess = supportsPreviewStopProcess,
+                    onRegenerate = regenerateBrowserPreview,
+                    onStop = stopBrowserPreview,
+                    onCopy = copyBrowserLink,
+                    onClose = dismissBrowser,
+                    inInspector = true,
+                )
+            },
         )
     }
     val prompts = SessionInfoBar.Prompts(
@@ -2182,9 +2299,28 @@ fun ChatScreen(repository: ChatRepository, scope: RuntimeScope, id: String, cont
             val closedOrDraft = context.session?.isTabClosed == true || creationUnconfirmed || isDraftTab
             val liveStatusLabel = if (closedOrDraft) null else rememberLiveStatusLabel(liveStatus)
             val top = headerRoom
-            ScopedBottomInset({ with(density) { bottomDockHeightPx.toDp() } + LodySpacing.md }) { bottomInset ->
+            // Only split across the horizontal hinge while the lower half can fit the composer; when
+            // the soft keyboard shrinks the container, yield to normal stacked layout so the composer
+            // stays clear above the IME.
+            val activeTabletopHinge = tabletopHinge?.takeIf { hinge ->
+                if (containerHeightPx <= 0) true
+                else {
+                    val containerDp = with(density) { containerHeightPx.toDp() }
+                    val dockDp = with(density) { bottomDockHeightPx.toDp() }.coerceAtLeast(120.dp)
+                    containerDp >= hinge.topHeightDp + hinge.hingeHeightDp + dockDp
+                }
+            }
+            val transcriptAreaModifier = if (activeTabletopHinge != null) {
+                Modifier.fillMaxWidth().height(activeTabletopHinge.topHeightDp).clipToBounds()
+            } else {
+                Modifier.fillMaxSize()
+            }
+            ScopedBottomInset(
+                if (activeTabletopHinge != null) ({ LodySpacing.md })
+                else ({ with(density) { bottomDockHeightPx.toDp() } + LodySpacing.md }),
+            ) { bottomInset ->
                 // The header, overlays and bottom dock float over this content; their glass samples it.
-                Box(Modifier.fillMaxSize().lodyBackdropSource(backdrop)) {
+                Box(transcriptAreaModifier.lodyBackdropSource(backdrop)) {
                 if (context.session?.isTabClosed == true || all.isEmpty()) {
                     Box(Modifier.fillMaxSize().padding(top = top, bottom = bottomInset), contentAlignment = Alignment.Center) {
                         Text(stringResource(if (context.session?.isTabClosed == true) R.string.chat_tabs_all_closed else if (isDraftTab || status == "live") R.string.chat_empty else if (status == "offline") R.string.chat_offline else R.string.chat_loading), style = LodyTheme.typography.body, color = colors.textSecondary)
@@ -2248,9 +2384,30 @@ fun ChatScreen(repository: ChatRepository, scope: RuntimeScope, id: String, cont
                 }
                 }
             }
+            if (activeTabletopHinge != null) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .padding(top = activeTabletopHinge.topHeightDp)
+                        .fillMaxWidth()
+                        .height(activeTabletopHinge.hingeHeightDp.coerceAtLeast(1.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    HorizontalDivider(thickness = 0.5.dp, color = colors.borderSubtle)
+                }
+            }
             val connectionSlot = chatConnectionOverlaySlot(closedOrDraft, status, connectingShown)
             val showScrollToLatest = context.session?.isTabClosed != true && !atLatest && all.isNotEmpty()
-            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .then(
+                        if (activeTabletopHinge != null) {
+                            Modifier.padding(top = activeTabletopHinge.topHeightDp + activeTabletopHinge.hingeHeightDp)
+                        } else Modifier,
+                    ),
+            ) {
                 if (connectionSlot != null || showScrollToLatest) {
                     ScopedOverlayVisibility({ overlayCrowded.value }) {
                         Box(Modifier.zIndex(1f).fillMaxWidth().padding(bottom = LodySpacing.sm)) {
@@ -2654,7 +2811,8 @@ fun ChatScreen(repository: ChatRepository, scope: RuntimeScope, id: String, cont
                 onShareImage = if (!isDraftTab && context.session?.archived != true && context.session?.isTabClosed != true && !creationUnconfirmed && isPlaintextWorkspace && !selectingForShare) startShareImage else null,
                 shareBusy = shareLoading,
                 onAddToToday = triggerAddToToday,
-                actions = moreActions)
+                actions = moreActions,
+                leadingChrome = leadingChrome)
             if (creationNotice != null) {
                 Text(creationNotice,
                     modifier = Modifier.align(Alignment.TopCenter).padding(top = top).padding(horizontal = TranscriptMargin),
@@ -2930,7 +3088,7 @@ private const val MoreMenuKeyboardWaitMillis = 800L
 
 /** Floating header: title over the tappable machine subtitle, with conditional Tabs and More. */
 @Composable
-internal fun BoxScope.ChatHeader(title: String, tabs: List<CatalogSession>, closedTabs: List<CatalogSession>, currentId: String, creating: Boolean, busy: String?, onBack: () -> Unit, onSelectTab: (String) -> Unit, onNewTab: () -> Unit, onChangeTab: (String, Boolean) -> Unit, machine: String = "", machineOnline: Boolean? = null, loadMachine: suspend () -> MachinePanelData = { MachinePanelData() }, onBrowseFiles: (() -> Unit)? = null, previews: PreviewMenu? = null, status: StatusMenu? = null, onShareImage: (() -> Unit)? = null, shareBusy: Boolean = false, onAddToToday: (() -> Unit)? = null, actions: MoreActions = MoreActions()) {
+internal fun BoxScope.ChatHeader(title: String, tabs: List<CatalogSession>, closedTabs: List<CatalogSession>, currentId: String, creating: Boolean, busy: String?, onBack: () -> Unit, onSelectTab: (String) -> Unit, onNewTab: () -> Unit, onChangeTab: (String, Boolean) -> Unit, machine: String = "", machineOnline: Boolean? = null, loadMachine: suspend () -> MachinePanelData = { MachinePanelData() }, onBrowseFiles: (() -> Unit)? = null, previews: PreviewMenu? = null, status: StatusMenu? = null, onShareImage: (() -> Unit)? = null, shareBusy: Boolean = false, onAddToToday: (() -> Unit)? = null, actions: MoreActions = MoreActions(), leadingChrome: ChatLeadingChrome = ChatLeadingChrome.Back(onBack)) {
     var expanded by remember(currentId) { mutableStateOf(false) }
     var history by remember(currentId) { mutableStateOf(false) }
     var restoringId by remember(currentId) { mutableStateOf<String?>(null) }
@@ -2954,7 +3112,16 @@ internal fun BoxScope.ChatHeader(title: String, tabs: List<CatalogSession>, clos
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(LodySpacing.xs),
     ) {
-        RoundButton(LodyIcons.Back, stringResource(R.string.chat_back), visualSize = LodySize.controlMd, onClick = onBack)
+        when (leadingChrome) {
+            is ChatLeadingChrome.Back -> RoundButton(LodyIcons.Back, stringResource(R.string.chat_back), visualSize = LodySize.controlMd, onClick = leadingChrome.onBack)
+            is ChatLeadingChrome.SidebarToggle -> RoundButton(
+                LodyIcons.PanelLeft,
+                stringResource(if (leadingChrome.sidebarVisible) R.string.adaptive_sidebar_hide else R.string.adaptive_sidebar_show),
+                visualSize = LodySize.controlMd,
+                onClick = leadingChrome.onToggle,
+            )
+            ChatLeadingChrome.None -> Spacer(Modifier.width(LodySpacing.sm))
+        }
         Column(Modifier.weight(1f).padding(end = BackButtonVisualInset)) {
             key(currentId) { ConversationTitle(title) }
             if (machine.isNotBlank()) MachineItem(machine, machineOnline, loadMachine)
@@ -4417,6 +4584,7 @@ private fun LinkedPullRequestSheet(
     load: suspend () -> PullRequestDetails,
     onCopied: (String) -> Unit,
     panelFor: (CatalogPullRequest) -> PullRequestPanel,
+    inInspector: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val reference = remember(link, known) { link.reference(known) }
@@ -4436,7 +4604,7 @@ private fun LinkedPullRequestSheet(
         else -> stringResource(R.string.pr_loading)
     }
     val view = PullRequestView(pr, current?.branch.orEmpty(), current?.added ?: 0, current?.removed ?: 0, reference.url ?: link.url, note)
-    PullRequestSheet(view, ciVerdict(reference.ci), onCopied, if (current != null) panelFor(pr) else null, onDismiss)
+    PullRequestSheet(view, ciVerdict(reference.ci), onCopied, if (current != null) panelFor(pr) else null, inInspector = inInspector, onDismiss = onDismiss)
 }
 
 /**
@@ -4465,6 +4633,7 @@ private fun PullRequestSheet(
     verdict: String?,
     onCopied: (String) -> Unit,
     panel: PullRequestPanel?,
+    inInspector: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val colors = LodyTheme.colors
@@ -4503,8 +4672,11 @@ private fun PullRequestSheet(
         },
         dismissButton = { TextButton(onClick = { confirmingDelete = false }) { Text(stringResource(R.string.pr_delete_branch_cancel)) } },
     )
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.bgBase) {
-        Column(Modifier.padding(horizontal = LodySpacing.lg).padding(bottom = LodySpacing.xl), verticalArrangement = Arrangement.spacedBy(LodySpacing.md)) {
+    val prBody: @Composable () -> Unit = {
+        Column(
+            Modifier.padding(horizontal = LodySpacing.lg).padding(bottom = LodySpacing.xl),
+            verticalArrangement = Arrangement.spacedBy(LodySpacing.md),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(LodySpacing.sm)) {
                 app.lody.android.designsystem.LodyPullRequestIcon(pr.status, pr.ci, size = LodyIconSize.lg)
                 Column(Modifier.weight(1f)) {
@@ -4577,6 +4749,18 @@ private fun PullRequestSheet(
                     }
                 }
             }
+        }
+    }
+    if (inInspector) {
+        BackHandler(onBack = onDismiss)
+        DockedInspectorFrame(onClose = onDismiss) {
+            Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                prBody()
+            }
+        }
+    } else {
+        ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.bgBase) {
+            prBody()
         }
     }
 }

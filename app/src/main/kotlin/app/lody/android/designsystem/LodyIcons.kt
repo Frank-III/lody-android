@@ -1068,6 +1068,15 @@ object LodyIcons {
         )
     }
 
+    /** Lucide `panel-left`: adaptive sidebar toggle. */
+    val PanelLeft: ImageVector by lazy {
+        lodyIcon(
+            "PanelLeft",
+            "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z",
+            "M9 3v18",
+        )
+    }
+
     val all: List<Pair<String, ImageVector>> by lazy {
         listOf(
             "inbox" to Inbox,
@@ -1168,6 +1177,7 @@ object LodyIcons {
             "maximize2" to Maximize2,
             "listChecks" to ListChecks,
             "mailOpen" to MailOpen,
+            "panelLeft" to PanelLeft,
         )
     }
 }
