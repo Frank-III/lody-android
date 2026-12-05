@@ -367,7 +367,7 @@ class HomeActivity : ComponentActivity() {
                 val projectVisibility = remember { LiveProjectVisibilityService(app.account) }
                 Box(Modifier.fillMaxSize()) {
                     if (user == null) {
-                        NativeSignInScreen(account, app.account, this@HomeActivity)
+                        NativeSignInScreen(account, app.account, this@HomeActivity, layout)
                     } else {
                     val workspace = catalog.workspace
                     val listUiState = uiState(account, catalog).copy(

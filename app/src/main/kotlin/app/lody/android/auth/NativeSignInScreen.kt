@@ -31,11 +31,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -43,6 +47,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -89,6 +94,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -131,6 +137,8 @@ import app.lody.android.designsystem.LodySpacing
 import app.lody.android.designsystem.LodyStroke
 import app.lody.android.designsystem.LodyTheme
 import app.lody.android.designsystem.login
+import app.lody.android.home.AdaptiveHomeLayout
+import app.lody.android.home.rememberAdaptiveHomeLayout
 import kotlinx.coroutines.Job
 import kotlin.math.roundToInt
 
@@ -141,12 +149,19 @@ private enum class MailRequest { None, Verification, Reset }
 
 /**
  * Native sign-in, laid out as web `/login` (`login-page.tsx`) and kept in step with iOS
- * `OnboardingController`: the dithered jellyfish surface on top, then a bottom-anchored column
- * with the title, one group of equal provider buttons, the email entry and the legal notice. The
- * email view slides in beside the providers and folds the visual away.
+ * `OnboardingController`:
+ * - On `Wide` / `Book` screens (unfolded foldables and tablets), the dithered jellyfish fills the
+ *   left pane beside a bottom-anchored sign-in column (matching web desktop `/login`).
+ * - On `Compact` / `Tall` / `Tabletop` screens, the visual sits on top and folds away for email.
  */
 @Composable
-internal fun NativeSignInScreen(state: AuthState, account: AccountController, activity: Activity) {
+internal fun NativeSignInScreen(
+    state: AuthState,
+    account: AccountController,
+    activity: Activity,
+    layout: AdaptiveHomeLayout? = null,
+) {
+    val adaptiveLayout = layout ?: rememberAdaptiveHomeLayout()
     val colors = LodyTheme.login
     val context = LocalContext.current
     val focus = LocalFocusManager.current
@@ -217,15 +232,137 @@ internal fun NativeSignInScreen(state: AuthState, account: AccountController, ac
         ?: state.failure?.let { stringResource(authError(it)) }
     val notice: String? = if (!verifying && mail == MailRequest.Reset && state.notice == "email_sent") stringResource(R.string.auth_email_sent) else null
 
+    val formBody: @Composable (Modifier) -> Unit = { bodyModifier ->
+        Column(
+            modifier = bodyModifier,
+            verticalArrangement = Arrangement.spacedBy(M.sceneGap, Alignment.Bottom),
+        ) {
+            Header(view, register, verifying, working, colors) {
+                view = LoginView.Providers; password = ""; problem = null; mail = MailRequest.None
+            }
+            if (error != null) Banner(error, colors.danger, colors.danger.copy(alpha = 0.06f), colors.danger.copy(alpha = 0.3f))
+            if (notice != null) Banner(notice, colors.secondaryLabel, colors.badgeFill, colors.separator)
+            AnimatedContent(
+                modifier = Modifier.clipToBounds(),
+                targetState = view, label = "panel",
+                transitionSpec = {
+                    val spec = tween<androidx.compose.ui.unit.IntOffset>(M.transitionMillis, easing = M.transitionEasing)
+                    val forward = targetState == LoginView.Email
+                    slideInHorizontally(spec) { if (forward) it else -it } togetherWith
+                        slideOutHorizontally(spec) { if (forward) -it else it } using
+                        SizeTransform(clip = false) { _, _ -> tween(M.transitionMillis, easing = M.transitionEasing) }
+                },
+            ) { shown ->
+                when (shown) {
+                    LoginView.Providers -> ProvidersPanel(
+                        state, started, lastUsed, colors,
+                        onGitHub = { browser(BrowserProvider.GitHub) },
+                        onGoogle = { google() },
+                        onApple = { browser(BrowserProvider.Apple) },
+                        onDiscord = { browser(BrowserProvider.Discord) },
+                        onEmail = { problem = null; mail = MailRequest.None; view = LoginView.Email },
+                        onCancel = { account.cancel() },
+                    )
+                    LoginView.Email -> if (verifying) {
+                        VerificationPanel(sentTo, state.busy, colors, onResend = { resend() }, onReset = { reset() }) {
+                            view = LoginView.Providers; password = ""; mail = MailRequest.None
+                        }
+                    } else {
+                        EmailPanel(
+                            register = register, name = name, email = email, password = password, busy = working,
+                            submitting = working && started == LastLoginMethod.Email,
+                            offerResend = !register && state.failure != null && problem == null, colors = colors,
+                            onName = { name = it.take(200); problem = null },
+                            onEmail = { email = it.take(254); problem = null },
+                            onPassword = { password = it.take(128); problem = null },
+                            onSubmit = { submitEmail() }, onForgot = { reset() }, onResend = { resend() },
+                            onToggle = { register = !register; password = ""; problem = null },
+                        )
+                    }
+                }
+            }
+            if (!verifying) Legal(colors)
+        }
+    }
+
     val insets = WindowInsets.safeDrawing.asPaddingValues()
+    val layoutDirection = LocalLayoutDirection.current
+    val splitSideBySide = adaptiveLayout.isWide || adaptiveLayout.isBook
+
+    if (splitSideBySide) {
+        // Desktop web `/login` side-by-side split: full-height dithered visual on the left beside
+        // a bottom-anchored sign-in column on the right. Only stacked layouts fold the visual away;
+        // side-by-side keeps both visible even in the email view, and applies IME padding solely
+        // to the right column so the GL surface never resizes during keyboard transitions.
+        val topInset = max(M.pageInset, insets.calculateTopPadding())
+        val bottomInset = max(M.pageInset, WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
+        val startInset = max(M.pageInset, insets.calculateStartPadding(layoutDirection))
+        val endInset = max(M.pageInset, insets.calculateEndPadding(layoutDirection))
+        BoxWithConstraints(
+            Modifier
+                .fillMaxSize()
+                .background(colors.page)
+                .padding(top = topInset, bottom = bottomInset, start = startInset, end = endInset),
+        ) {
+            val totalWidth = maxWidth
+            val isDesktopWidth = totalWidth >= 860.dp
+            Row(Modifier.fillMaxSize()) {
+                val visualModifier = if (adaptiveLayout.isBook) {
+                    val leftHalf = (adaptiveLayout.hingeLeadingDp - startInset).coerceAtLeast(200.dp)
+                    Modifier.width(leftHalf).fillMaxHeight()
+                } else {
+                    Modifier.weight(1f).fillMaxHeight()
+                }
+                LoginVisual(
+                    colors = colors,
+                    animating = true,
+                    activity = activity,
+                    modifier = visualModifier,
+                )
+                if (adaptiveLayout.isBook) {
+                    Spacer(Modifier.width(adaptiveLayout.hingeGapDp.coerceAtLeast(M.pageInset)))
+                }
+                val panelModifier = if (adaptiveLayout.isBook) {
+                    Modifier.weight(1f).fillMaxHeight()
+                } else {
+                    val panelWidth = if (isDesktopWidth) 440.dp else (totalWidth * 0.48f).coerceIn(340.dp, 440.dp)
+                    Modifier.width(panelWidth).fillMaxHeight()
+                }
+                val padStart = if (isDesktopWidth) 52.dp else 28.dp
+                val padEnd = if (isDesktopWidth) 40.dp else 20.dp
+                val padTop = if (isDesktopWidth) 28.dp else 24.dp
+                val padBottom = if (isDesktopWidth) 36.dp else 24.dp
+                BoxWithConstraints(panelModifier.imePadding()) {
+                    val viewportHeight = maxHeight
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = viewportHeight)
+                                .padding(start = padStart, end = padEnd, top = padTop, bottom = padBottom),
+                            contentAlignment = if (adaptiveLayout.isBook) Alignment.BottomCenter else Alignment.BottomStart,
+                        ) {
+                            formBody(Modifier.fillMaxWidth().widthIn(max = 360.dp))
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     Column(
         Modifier.fillMaxSize().background(colors.page)
             .padding(top = max(M.pageInset, insets.calculateTopPadding()))
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-            val landscape = LocalConfiguration.current.screenHeightDp < 600 &&
-                LocalConfiguration.current.screenWidthDp > LocalConfiguration.current.screenHeightDp
+            val landscape = adaptiveLayout.heightDp < 600.dp &&
+                adaptiveLayout.widthDp > adaptiveLayout.heightDp
             val folded = view == LoginView.Email || landscape
             val targetVisualHeight = min(M.visualMax, max(M.visualMin, maxHeight * M.visualFraction))
             // Keep the GL surface at its expanded portrait height during the fold so SurfaceView
@@ -297,67 +434,21 @@ internal fun NativeSignInScreen(state: AuthState, account: AccountController, ac
                         }
                         .background(colors.page)
                         .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .layout { measurable, constraints ->
-                                val topOffset = if (landscape) 0 else (surfaceHeightPx * foldProgress.value).roundToInt()
-                                val minH = (maxHeightPx - topOffset).coerceAtLeast(0).coerceIn(constraints.minHeight, constraints.maxHeight)
-                                val placeable = measurable.measure(constraints.copy(minHeight = minH))
-                                layout(placeable.width, placeable.height) {
-                                    placeable.place(0, 0)
-                                }
-                            }
-                            .padding(start = M.pageInset + M.columnInset, end = M.pageInset + M.columnInset, top = M.columnTop, bottom = M.pageInset * 2),
-                        verticalArrangement = Arrangement.spacedBy(M.sceneGap, Alignment.Bottom),
-                    ) {
-                        Header(view, register, verifying, working, colors) {
-                            view = LoginView.Providers; password = ""; problem = null; mail = MailRequest.None
-                        }
-                        if (error != null) Banner(error, colors.danger, colors.danger.copy(alpha = 0.06f), colors.danger.copy(alpha = 0.3f))
-                        if (notice != null) Banner(notice, colors.secondaryLabel, colors.badgeFill, colors.separator)
-                        AnimatedContent(
-                            modifier = Modifier.clipToBounds(),
-                            targetState = view, label = "panel",
-                            transitionSpec = {
-                                val spec = tween<androidx.compose.ui.unit.IntOffset>(M.transitionMillis, easing = M.transitionEasing)
-                                val forward = targetState == LoginView.Email
-                                slideInHorizontally(spec) { if (forward) it else -it } togetherWith
-                                    slideOutHorizontally(spec) { if (forward) -it else it } using
-                                    SizeTransform(clip = false) { _, _ -> tween(M.transitionMillis, easing = M.transitionEasing) }
-                            },
-                        ) { shown ->
-                            when (shown) {
-                                LoginView.Providers -> ProvidersPanel(
-                                    state, started, lastUsed, colors,
-                                    onGitHub = { browser(BrowserProvider.GitHub) },
-                                    onGoogle = { google() },
-                                    onApple = { browser(BrowserProvider.Apple) },
-                                    onDiscord = { browser(BrowserProvider.Discord) },
-                                    onEmail = { problem = null; mail = MailRequest.None; view = LoginView.Email },
-                                    onCancel = { account.cancel() },
-                                )
-                                LoginView.Email -> if (verifying) {
-                                    VerificationPanel(sentTo, state.busy, colors, onResend = { resend() }, onReset = { reset() }) {
-                                        view = LoginView.Providers; password = ""; mail = MailRequest.None
-                                    }
-                                } else {
-                                    EmailPanel(
-                                        register = register, name = name, email = email, password = password, busy = working,
-                                        submitting = working && started == LastLoginMethod.Email,
-                                        offerResend = !register && state.failure != null && problem == null, colors = colors,
-                                        onName = { name = it.take(200); problem = null },
-                                        onEmail = { email = it.take(254); problem = null },
-                                        onPassword = { password = it.take(128); problem = null },
-                                        onSubmit = { submitEmail() }, onForgot = { reset() }, onResend = { resend() },
-                                        onToggle = { register = !register; password = ""; problem = null },
-                                    )
-                                }
+                    val columnModifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (adaptiveLayout.isTall) Modifier.widthIn(max = 420.dp) else Modifier)
+                        .layout { measurable, constraints ->
+                            val topOffset = if (landscape) 0 else (surfaceHeightPx * foldProgress.value).roundToInt()
+                            val minH = (maxHeightPx - topOffset).coerceAtLeast(0).coerceIn(constraints.minHeight, constraints.maxHeight)
+                            val placeable = measurable.measure(constraints.copy(minHeight = minH))
+                            layout(placeable.width, placeable.height) {
+                                placeable.place(0, 0)
                             }
                         }
-                        if (!verifying) Legal(colors)
-                    }
+                        .padding(start = M.pageInset + M.columnInset, end = M.pageInset + M.columnInset, top = M.columnTop, bottom = M.pageInset * 2)
+                    formBody(columnModifier)
                 }
             }
         }
