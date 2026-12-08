@@ -1465,4 +1465,5 @@
     <string name="adaptive_sidebar_hide">サイドバーを非表示</string>
     <string name="adaptive_detail_title">セッションを選択</string>
     <string name="adaptive_detail_message">パネルからセッションを選択すると、ここに表示されます。</string>
+    <string name="adaptive_resize_pane">パネルの幅を調整</string>
 </resources>

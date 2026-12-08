@@ -1465,4 +1465,5 @@
     <string name="adaptive_sidebar_hide">사이드바 가리기</string>
     <string name="adaptive_detail_title">세션 선택</string>
     <string name="adaptive_detail_message">패널에서 세션을 선택하면 이곳에 열립니다.</string>
+    <string name="adaptive_resize_pane">패널 너비 조절</string>
 </resources>

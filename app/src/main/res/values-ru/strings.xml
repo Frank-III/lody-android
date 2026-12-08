@@ -1567,4 +1567,5 @@
     <string name="adaptive_sidebar_hide">Скрыть боковую панель</string>
     <string name="adaptive_detail_title">Выберите сессию</string>
     <string name="adaptive_detail_message">Выберите сессию на панели, чтобы открыть её здесь.</string>
+    <string name="adaptive_resize_pane">Изменить ширину панели</string>
 </resources>

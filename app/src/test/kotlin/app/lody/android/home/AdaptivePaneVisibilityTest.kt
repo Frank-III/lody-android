@@ -99,4 +99,20 @@ class AdaptivePaneVisibilityTest {
         assertEquals(COMPACT_ROUTE_HOME, resolveCompactRoute(selectedId = null, creating = false, homeTab = HomeTab.Chats))
         assertNull(visibleConversationId(selectedId = null, creating = false, homeTab = HomeTab.Chats))
     }
+
+    @Test
+    fun sidebarPaneWidthClampsToUsableRangeAndRespectsReservedTrailingRoom() {
+        // Default width passes through unchanged when no override is stored.
+        assertEquals(288.dp, resolveSidebarPaneWidth(760.dp, 288.dp, preferredWidthDp = null))
+        assertEquals(320.dp, resolveSidebarPaneWidth(1280.dp, 320.dp, preferredWidthDp = null))
+
+        // Dragged width clamps to [MinSidebarWidth, min(MaxSidebarWidth, window - MinDetailWidth)].
+        assertEquals(AdaptiveHomeLayout.MinSidebarWidth, resolveSidebarPaneWidth(760.dp, 288.dp, preferredWidthDp = 160.dp))
+        assertEquals(440.dp, resolveSidebarPaneWidth(760.dp, 288.dp, preferredWidthDp = 500.dp))
+        assertEquals(AdaptiveHomeLayout.MaxSidebarWidth, resolveSidebarPaneWidth(1280.dp, 320.dp, preferredWidthDp = 600.dp))
+
+        // Reserved trailing room (e.g. a docked inspector) shrinks the upper bound cleanly.
+        assertEquals(460.dp, resolveSidebarPaneWidth(1280.dp, 320.dp, preferredWidthDp = 500.dp, reservedTrailingDp = 280.dp))
+        assertEquals(300.dp, resolveSidebarPaneWidth(900.dp, 320.dp, preferredWidthDp = 420.dp, reservedTrailingDp = 280.dp))
+    }
 }

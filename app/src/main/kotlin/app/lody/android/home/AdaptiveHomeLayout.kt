@@ -89,6 +89,9 @@ data class AdaptiveHomeLayout(
         val TabletSidebarWidth: Dp = 320.dp
         val TabletSidebarThreshold: Dp = 800.dp
         val OverlayDrawerWidth: Dp = 312.dp
+        val MinSidebarWidth: Dp = 240.dp
+        val MaxSidebarWidth: Dp = 460.dp
+        val MinDetailWidth: Dp = 320.dp
     }
 }
 
@@ -269,6 +272,22 @@ fun visibleConversationId(
     creating: Boolean,
     homeTab: HomeTab,
 ): String? = selectedId?.takeIf { !creating && homeTab == HomeTab.Chats }
+
+/**
+ * Clamps a user-dragged sidebar width to keep both the sidebar (`>= 240dp`, `<= 460dp`) and the
+ * detail pane (`>= 320dp`, plus any [reservedTrailingDp]) usable inside [windowWidthDp].
+ */
+fun resolveSidebarPaneWidth(
+    windowWidthDp: Dp,
+    defaultWidthDp: Dp,
+    preferredWidthDp: Dp?,
+    reservedTrailingDp: Dp = 0.dp,
+): Dp {
+    val maxAllowed = (windowWidthDp - AdaptiveHomeLayout.MinDetailWidth - reservedTrailingDp)
+        .coerceAtMost(AdaptiveHomeLayout.MaxSidebarWidth)
+        .coerceAtLeast(AdaptiveHomeLayout.MinSidebarWidth)
+    return (preferredWidthDp ?: defaultWidthDp).coerceIn(AdaptiveHomeLayout.MinSidebarWidth, maxAllowed)
+}
 
 internal fun FoldingFeature.toHingeFeature(density: Density): HingeFeature = with(density) {
     HingeFeature(
